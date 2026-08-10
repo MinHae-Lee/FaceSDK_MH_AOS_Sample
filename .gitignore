@@ -1,0 +1,13 @@
+.gradle/
+.idea/
+**/build/
+local.properties
+captures/
+.DS_Store
+**/.DS_Store
+*.jks
+*.keystore
+
+# Customer-provided FaceSDK binary/model/license distribution
+app/lib/
+app/src/main/assets/bin/
