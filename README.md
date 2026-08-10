@@ -2,6 +2,8 @@
 
 IoT·전용 Android 장비에서 FaceSDK를 `.aar` 없이 직접 통합하고, 초기화 비용과 실행 구성을 관찰할 수 있는 Kotlin/Jetpack Compose reference sample입니다.
 
+후속 개발 시에는 [개발 가이드](DEVELOPMENT_GUIDE.md)의 구조별 수정 위치, SDK lifecycle 규칙, 검증 checklist를 함께 확인합니다.
+
 사용자 흐름은 기존 Sample을 기준으로 다음처럼 구성합니다.
 
 ```text
