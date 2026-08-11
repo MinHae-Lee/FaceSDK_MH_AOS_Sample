@@ -11,9 +11,91 @@ IoT·전용 Android 장비에서 FaceSDK를 `.aar` 없이 직접 통합하고, �
     → 원형 가이드 기반 촬영 → 검출/Liveness 결과
 ```
 
-`Server Mode`는 고객사 Server API의 연결 경계를 보여주지만, endpoint와 인증 규격이 제공되지 않은 현재 상태에서는 network 요청을 보내지 않습니다. 선택한 기준 사진도 현재 UI preview에만 사용하며 feature 비교는 수행하지 않습니다.
+`Client Mode`는 `FeatureExtension`·`AntispoofingExtension`까지 Enable해 단말에서 품질과 liveness를 판정합니다. `Server Mode`는 `AttributeExtension`만 Enable하고 `POST /compare`·`POST /liveness/multiframe/v2`로 Face Server에 판정을 요청합니다. Server URL을 비워두면 기본 주소 `https://stg-face.useb.co.kr/`를 사용하며, 암호화(`encrypt_mode`) 경로는 이 sample의 범위가 아닙니다.
 
-앨범 이미지는 EXIF 방향을 반영해 최대 2048px로 정규화한 뒤 native `DetectFaceInSingleImage()`로 얼굴을 검출합니다. 기존 AAR의 `ALCImageUtil.croppedFace()` 계산과 동일하게 얼굴 box에 ratio `0.25` 여백을 적용하고 width `150`으로 resize한 JPEG를 화면과 이후 단계에 보관합니다. 촬영 화면은 조건을 만족한 frame이 3회 연속 확인되면 수동 버튼 없이 자동으로 결과 화면으로 이동합니다.
+촬영 화면은 장비마다 다른 화면 비율에 대응하기 위해 `PreviewView`를 남는 영역 전체에 채우고 `FILL_CENTER`로 중앙을 잘라 표시합니다. 고정 비율을 강제하면 세로로 긴 화면에서 preview가 영역을 넘어가 상단 UI를 덮고 좌우에 흰 여백이 남습니다. 원형 가이드는 화면의 짧은 변을 기준으로 크기를 계산하므로 해상도와 무관하게 유지됩니다. 다만 통과 판정은 preview가 아니라 `ImageAnalysis` frame 좌표로 수행하므로, 화면에서 잘려 보이는 영역도 검출 대상에는 포함됩니다.
+
+### 촬영 화면의 안내 문구와 수치
+
+촬영 화면은 "지금 무엇이 막고 있는지"와 "그 값이 기준에 얼마나 모자란지"를 서로 다른 위치에 나눠서 표시합니다.
+
+- **가이드 원 위쪽 배너**: `FaceResultCode`(= `ALCFaceResult`)와 대응하는 안내 문구를 함께 보여줍니다. 얼굴을 보면서 시선을 화면 아래로 옮기지 않아도 어느 판정에서 걸렸는지 바로 확인할 수 있게 하려는 것입니다. `OK`가 아니면 error 색으로 바뀌고, camera 자체가 실패한 경우에는 CameraX 오류 문구가 우선합니다.
+- **화면 하단 패널**: 판정에 쓰인 수치를 `실측값 / 기준값 · 판정` 형태로 나열합니다. `Face quality`, `FAS quality`, `Landmark`, `Mask`, `Liveness`는 threshold와, `Pose`·`Size rate`·`Center offset`은 `FaceValidationRules`와 비교한 값입니다. 표시 항목은 Enable한 extension 수에 따라 늘어나므로 높이 상한을 두고 스크롤합니다.
+
+`Size rate`와 `Center offset`은 `FaceValidationResult.measurement`(`FaceValidationMeasurement`)에서 가져옵니다. `FaceValidationInfo`는 통과 여부만 담고 있어 "sizeMin 실패"는 알 수 있어도 기준값을 얼마나 올리고 내려야 하는지는 알 수 없기 때문에, 판정에 실제로 쓴 비율과 중앙 거리(px), 허용 오차(px)를 함께 반환합니다. 허용 오차가 `off`면 그 축의 중앙 정렬 검사를 하지 않는다는 뜻입니다(`facePositionWidthRate == 0`).
+
+`Pipeline` 줄(engine 상태, 회전 각도, 누적 frame 수, 추론 실패 수, 추론 시간)은 debug build에서만 보입니다. 같은 값이 logcat에도 남습니다. [얼굴이 검출되지 않을 때 확인하는 log](#얼굴이-검출되지-않을-때-확인하는-log)를 참고합니다.
+
+### 분석 frame 해상도
+
+`ImageAnalysis`는 기본값이 640x480(4:3)입니다. 이 크기로는 얼굴이 화면에서 작게 잡혀 검출이 불안정하고, 16:9 preview와 화각도 어긋납니다. 그래서 `Preview`와 `ImageAnalysis` 모두에 같은 `ResolutionSelector`를 적용해 16:9 / 1280x720을 요청합니다.
+
+`ResolutionSelector`의 크기는 camera sensor 좌표(대부분 가로 방향) 기준이라 코드에는 `Size(1280, 720)`으로 적습니다. 세로로 세운 장비에서는 `ImageProxy`가 1280x720 buffer와 `rotationDegrees=270`을 함께 내려 주고, 그 값이 `GetInputImageFromNV21Buffer`의 `direction`이 되어 SDK 안에서 720x1280 `InputImage`로 회전됩니다.
+
+장비가 요청한 크기를 지원하지 않으면 16:9 중 가장 가까운 크기로 내려갑니다. 실제로 선택된 값은 bind 직후 `analysisResolution` log에 남습니다. 해상도를 올리면 frame당 NV21 복사량도 함께 늘어나므로, 추론이 camera fps를 못 따라가는지 `drop.busy` 값으로 확인해야 합니다.
+
+### 화면 방향 보정
+
+CameraX가 알려주는 `ImageProxy.imageInfo.rotationDegrees`는 sensor 장착 각도와 display 회전으로 계산되는데, IoT 장비는 이 값이 실제 화면 방향과 어긋나 영상이 눕거나 뒤집혀 보이는 경우가 있습니다.
+
+#### 하나의 회전 모델
+
+화면과 SDK가 각자 각도를 계산하면 반드시 어긋납니다. 회전과 좌우반전은 순서를 바꿀 수 없는데(`R(t)∘M == M∘R(-t)`), 두 경로의 적용 순서가 다르기 때문입니다.
+
+| 경로 | 순서 |
+|---|---|
+| SDK (`GetInputImageFromNV21Buffer`) | `direction`으로 회전한 뒤 `flipHorizontal` |
+| 화면 (`PreviewView` + `graphicsLayer`) | `PreviewView`가 먼저 반전한 영상 위에 회전 |
+
+같은 각도를 두 경로에 그대로 넣으면 90도에서 정확히 180도가 어긋납니다. "화면은 정면인데 저장된 이미지는 270도로 잡혀 있다"는 증상이 이것입니다.
+
+그래서 각도 계산을 `engine-core`의 `FrameOrientation` 한 곳으로 모았습니다.
+
+- `baseRotationDegrees`: `ImageProxy.imageInfo.rotationDegrees`
+- `userRotationDegrees`: 자동 보정 또는 `↻` 버튼이 정한 보정각
+- `sdkRotationDegrees` = base + user → `GetInputImageFromNV21Buffer`의 `direction`
+- `viewRotationDegrees` = 전면 camera일 때 `-user` → `graphicsLayer { rotationZ }`
+
+`FrameOrientationTest`가 회전·반전 합성을 그대로 재현해, 모든 base/user 조합에서 두 경로의 최종 방향이 같은지 검증합니다.
+
+이 모델은 `Preview`와 `ImageAnalysis`의 `targetRotation`이 항상 같다는 전제 위에 있습니다. `CameraSession`이 `DisplayManager.DisplayListener`로 두 use case를 함께 갱신해 이 불변식을 지킵니다.
+
+#### 자동 보정
+
+촬영 화면에 들어갈 때 저장된 보정값이 없으면 자동 보정을 실행합니다. 같은 NV21 buffer를 0/90/180/270 네 방향으로 `FaceEngine.probeFaces()`에 넣고, 얼굴이 검출된 횟수가 가장 많은 방향을 고릅니다(동점이면 얼굴 box가 큰 쪽). 얼굴 검출기는 누운 얼굴에 거의 반응하지 않으므로 이 신호만으로 방향이 갈립니다.
+
+- 한 후보가 5회 검출되면 즉시 확정하고, 30 frame 안에 아무 후보도 검출하지 못하면 실패로 보고 `↻` 버튼을 안내합니다.
+- `probeFaces()`는 검출까지만 하고 landmark/mask/quality/liveness는 계산하지 않습니다. 보정 중에는 frame당 추론이 4배지만 몇 초로 끝납니다.
+- 보정 중에는 상단 배너에 진행 상황만 띄웁니다. 방향이 정해지기 전의 `ERR_NO_FACE`는 사용자가 고칠 수 있는 문제가 아니기 때문입니다.
+
+확정된 보정각은 `DeviceSettingsStore`가 `SharedPreferences`에 저장해 재시작 후에도 유지합니다. 설정 화면의 "보정 초기화 후 자동 보정"을 누르면 저장값을 지우고 다시 탐색합니다.
+
+`↻` 버튼은 수동 보정으로 남아 있고, 누르면 자동 보정 결과를 덮어쓰고 그 값을 저장합니다. 각도를 바꾸면 입력 영상의 방향이 달라지므로 `ResetTrackState()`와 촬영 진행 상황(모아 둔 liveness frame 포함)을 함께 초기화합니다.
+
+### frame 변환 비용
+
+`Nv21FrameConverter`가 `ImageProxy`를 NV21 buffer로 복사합니다. 저사양 장비에서 추론이 camera fps를 따라가게 하려면 이 경로의 비용이 중요합니다.
+
+- **행 단위 벌크 복사**: 픽셀마다 `ByteBuffer.get(index)`를 부르면 1280x720 한 장에 약 138만 번의 buffer 접근이 생깁니다. 행마다 한 번씩 읽어 `ByteArray` 위에서 흩뿌리면 접근 횟수가 행 수만큼으로 줄어듭니다. 행 안에서 픽셀이 연속이면 곧바로 목적지에 넣고, plane 전체가 연속이면 복사 한 번으로 끝냅니다.
+- **buffer 재사용**: frame마다 1.38MB를 새로 할당하면 30fps에서 초당 40MB가 넘어 GC가 추론을 밀어냅니다. converter가 목적지 buffer 2장을 번갈아 씁니다. 동시에 처리하는 frame은 `inferenceBusy`가 한 장으로 제한하므로 1장으로도 충분하지만, 그 전제가 깨져도 영상이 깨지지 않도록 2장을 둡니다.
+
+`Nv21PlaneCopyTest`가 여러 `rowStride`/`pixelStride`/crop 조합에서 벌크 경로의 결과가 픽셀 단위 복사와 byte 단위로 같은지 확인합니다.
+
+### 촬영 1회에 수집하는 이미지
+
+촬영 한 번에 기본 6장을 남깁니다. Client/Server 어느 mode에서도 같습니다.
+
+| 파일 | 장수 | 내용 |
+|---|---|---|
+| `..._liveness1` ~ `_liveness4` | 4 | 조건을 만족한 촬영 frame의 원본 전체 화면. Server Mode에서 liveness zip으로 전송 |
+| `..._compare_image_b_liveness4` | 1 | **원본 마지막 장**을 margin `0.33` / width `200`으로 `croppedFace`한 것. `/compare`의 `image_b` |
+| `..._compare_image_a_reference` | 1 | 앨범에서 고른 기준 사진을 margin `0.25` / width `150`으로 `croppedFace`한 것. `/compare`의 `image_a` |
+
+liveness 원본이 4장인 것은 `CheckLivenessFromBGRImage`가 4 frame을 요구하기 때문이며, Server Mode 설정에서 이 장수를 늘리면 원본만 늘고 compare 2장은 그대로입니다. `image_b`는 frame을 담을 때마다 덮어써서 마지막 장의 crop이 남습니다. 결과 화면에 구성과 합계를 표시하고, `CapturedImageCompositionTest`가 이 구성을 고정합니다.
+
+결과 화면의 "앨범에 저장"은 위 이미지를 기기 앨범 `Pictures/FaceSDK Android Test`에 JPEG로 남깁니다. 판정 요약은 MediaStore의 `DESCRIPTION`에 함께 기록합니다. Android 10 미만에서는 저장 직전에 `WRITE_EXTERNAL_STORAGE` 권한을 요청합니다.
+
+앨범 이미지는 EXIF 방향을 반영해 최대 2048px로 정규화한 뒤 native `DetectFaceInSingleImage()`로 얼굴을 검출합니다. crop 계산은 기존 AAR의 `ALCImageUtil.croppedFace()`와 동일합니다. 촬영 화면은 조건을 만족한 frame이 위 표의 원본 장수만큼 확인되면 수동 버튼 없이 결과 화면으로 이동합니다.
 
 ## 핵심 구조
 
@@ -22,16 +104,118 @@ app (Android/Compose)
  ├─ ui                  Config 편집, lifecycle/결과/진단 표시
  ├─ camera              CameraX → 독립 NV21 buffer
  ├─ engine              FaceSDK JAR/JNI adapter, 직렬화된 native lifecycle
+ ├─ server              Face Server multipart API (Retrofit/OkHttp)
+ ├─ storage             촬영 frame의 기기 앨범(MediaStore) 저장
  └─ model               manifest 기반 model 설치·SHA-256 검증·cache
           │
           ▼
 engine-core (pure Kotlin)
  ├─ FaceEngine          고객 코드가 의존할 lifecycle contract
  ├─ SdkConfig           immutable initialization snapshot
+ ├─ FaceValidation      촬영 가이드 판정(ALCFaceResult 대응)
  └─ EngineResult        typed error/result
 ```
 
 `engine-core`는 Android UI와 FaceSDK JAR에 의존하지 않습니다. 고객사 UI가 XML/View이거나 headless Service여도 같은 contract를 사용할 수 있습니다. `app`은 구현 예시이며 SDK public API가 아닙니다.
+
+## Guide 명칭 매핑
+
+Sample의 이름은 *Alchera FaceSDK Developer Guide v1.16.4*(이하 FaceSDK Guide)와 *Alchera Face Trust Lite Android Developer Guide v1.3.1*(이하 Lite Guide)의 이름을 그대로 따릅니다. Guide를 보고 코드를 찾을 수 있게 하는 것이 목적이므로, 두 이름이 충돌하면 SDK를 직접 호출하는 쪽(FaceSDK Guide)을 우선합니다.
+
+Guide 문서에는 오타와 상충하는 설명이 있어, 판단이 갈리는 항목은 두 개의 실제 구현을 근거로 삼았습니다.
+
+- `app/lib/AlcheraFaceSDK.jar`의 `javap` 결과 (native API의 실제 signature)
+- `AlcheraFaceSDKPro` AAR source의 `ALCFaceSDK`, `ALCFaceValidation`, `ALCFaceDetection` (Lite sample이 실제로 호출하는 wrapper)
+
+| Sample | 대응하는 Guide API |
+|---|---|
+| `FaceEngine.initialize` | `FaceSDK.Initialize(String)` + 각 extension의 `Enable(boolean)` |
+| `FaceEngine.detectFaceInSingleImage(FaceFrame)` | `FaceSDK.DetectFaceInSingleImage(InputImage)` |
+| `FaceEngine.detectFaceInSingleImage(ByteArray, FaceCropSpec)` | `FaceSDK.DetectFaceInSingleImage(InputImage)` |
+| `FaceEngine.probeFaces(FaceFrame)` | `FaceSDK.DetectFaceInSingleImage(InputImage)` (방향 보정 전용, extension 계산 생략) |
+| `FaceEngine.resetTrackState` | `FaceSDK.ResetTrackState()` + `AntispoofingExtension.ResetInputBGRLivenessChecker()` |
+| `FaceEngine.deinitialize` | `FaceSDK.Deinitialize()` |
+| `SdkExtension.FEATURE / ATTRIBUTE / ANTISPOOFING` | `GetFeatureExtension` / `GetAttributeExtension` / `GetAntispoofingExtension` |
+| `DetectionConfig.maxDetectableCount` | `SetMaxDetectableCount(int)` |
+| `DetectionConfig.minDetectableSize` / `maxDetectableSize` | `SetDetectableSize(float, float)` |
+| `DetectionConfig.detectingInterval` | `SetDetectingInterval(int)` |
+| `DetectedFace.id` / `box` / `pose` | `Face.id` / `Face.box` / `Face.pose` |
+| `FacePose.yawDegree` / `pitchDegree` / `rollDegree` | `Pose.yaw_degree` / `pitch_degree` / `roll_degree` |
+| `DetectionReport.faceQuality` | `FeatureExtension.EstimateFaceQuality` (0~100) |
+| `DetectionReport.antispoofingFaceQuality` | `AntispoofingExtension.EstimateFaceQualityFromBGRImage` (0.0~1.0) |
+| `DetectionReport.landmark` | `FaceSDK.ComputeLandmarkConfidence` |
+| `DetectionReport.mask` | `AttributeExtension.CheckMask` |
+| `DetectionReport.liveness` | `AntispoofingExtension.CheckLivenessFromBGRImage` |
+| `FaceSdkError` | `com.alcherainc.facesdk.error.Error` |
+
+### Lite sample(`ALCFaceSDK`)과의 대응
+
+Lite sample은 native API를 직접 부르지 않고 `AlcheraFaceSDKPro` AAR의 `ALCFaceSDK` wrapper를 씁니다. 이 sample은 wrapper 없이 native API를 직접 호출하므로, 같은 일을 하는 지점을 아래처럼 맞췄습니다.
+
+| Sample | `ALCFaceSDK` / Lite sample |
+|---|---|
+| `FaceEngine.initialize` | `startSDK()` → `installModel()` (model 설치 → `Initialize` → extension `Enable` → `checkModelValidation` → 검출 설정) |
+| `EngineObserver` / `EngineResult` | `setSDKInstallCallBack { result -> }` (성공 `0`, 실패 `1`) |
+| `EngineInfo.licenseExpireDate` | `getLicenseExpireDate()` |
+| `FaceEngine.deinitialize` | `deInitialize()` |
+| `AndroidFaceEngine.warmup` | `checkModelValidation()` |
+| `ValidationProfile` | `ALCFaceValidationConfig`의 `DISABLE` / `GENERAL` / `FINANCE` / `ENTERANCE` |
+| `FaceValidationRules` | `ALCFaceValidationConfig`의 `VALID_*` 필드 |
+| `FaceValidationInfo` | `ALCFaceValidationInfo` (`ALCFaceValidation.extractFaceStatus`의 결과) |
+| `FaceResultCode` | `ALCFaceResult` |
+| `FaceResultEvaluator.evaluate` | `VerifyFaceFragment.extractDetectionResult` |
+| `FaceResultEvaluator.guideMessage` | `VerifyFaceFragment.faceDetectionResultToString` |
+| `PolicyConfig`의 threshold | `ALCFaceSDK`의 `livenessThreshold`, `imageQualityThreshold`, `antispoofingFaceQualityThreshold`, `maskThreshold`, `landmarkThreshold` |
+
+`FaceResultCode`는 `ALCFaceResult`의 값을 모두 유지하지만, 이 sample이 실제로 반환하는 값은 그 부분집합입니다. 나머지(`ERR_OCCLUDED`, `ERR_EYE_CLOSED`, `ERR_MULTIPLE_FACES` 등)는 아직 구현하지 않은 기능에 속하며, 기능을 추가할 때 이름을 새로 만들지 않도록 남겨 두었습니다.
+
+### Guide 표기가 어긋나는 부분의 판단 근거
+
+- FaceSDK Guide Java 절의 `Deinitilaize()`는 오타이며 실제 JAR의 이름인 `Deinitialize()`를 사용합니다.
+- Lite Guide의 `ALCFaceValidationInfo` 표와 `ALCFaceResult` 표는 pitch over/under 설명이 서로 반대입니다. `ALCFaceResult`의 주석(`errPitchOver`=고개를 내렸을 때)과 Lite sample의 안내 문구(`errPitchOver`→"고개를 들어주세요.")가 서로 일치하므로 그쪽을 따릅니다. 즉 `pitchDegree`가 커질수록 고개를 숙인 상태이고, `isValidPitchOver`는 `pitchDegree < pitchMax`입니다.
+- 마스크는 Lite Guide의 "Threshold 보다 낮을 경우 마스크 착용으로 판단"에 따라 다른 판정과 방향이 반대이므로, 헷갈리지 않도록 `ThresholdCheck`가 아닌 별도 타입 `MaskCheck.isMasked`로 노출합니다.
+- `CheckLivenessFromBGRImage`는 4 frame이 쌓여야 유효하므로, 그 전까지 `LivenessCheck.check`는 `null`이고 촬영 완료로 판정하지 않습니다.
+- `ALCFaceSDK.livenessThreshold`의 하드코딩 기본값은 `0.8808f`지만 Lite Guide 표와 동봉 model 기준은 `0.9684f`입니다. `ALCFaceSDK`는 model을 원격에서 받을 때 asset 서버 응답으로 threshold를 덮어쓰므로 실제 운영값은 model 버전에 종속적입니다. 이 sample은 model을 asset에 동봉하므로 `PolicyConfig`의 값을 model 교체 시 직접 갱신해야 합니다.
+
+### 검사 preset과 판정식
+
+`FaceValidationRules`의 값과 `FaceValidationEvaluator`의 계산식은 `ALCFaceValidationConfig.setByType`, `ALCFaceValidation.extractFaceStatus`, `ALCFaceSDK.check*`를 그대로 옮긴 것입니다. 모든 기준값은 `0`이면 그 검사를 하지 않습니다.
+
+| 항목 | GENERAL | FINANCE | ENTRANCE |
+|---|---|---|---|
+| `pitchMin` / `pitchMax` | -20 / 20 | -10 / 20 | -10 / 20 |
+| `yawMax` | 20 | 10 | 20 |
+| `rollMax` | 10 | 10 | 20 |
+| `faceWidthMinRate` | 0.1 | 0.4 | 0 (미사용) |
+| `faceWidthMaxRate` | 0.6 | 0.6 | 0.6 |
+| `faceHeightMaxRate` | 0.6 | 0.44 | 0 (미사용) |
+| `facePositionWidthRate` / `HeightRate` | 5 / 5 | 15 / 25 | 0 / 0 (미사용) |
+
+Lite sample의 촬영 화면은 `FINANCE`를 사용합니다.
+
+`isValidSizeMax`는 `ALCFaceValidation`을 따라 **높이 검사 `||` 폭 검사**로 계산합니다. 즉 높이와 폭을 모두 초과해야 "너무 가까움"으로 판정합니다. 폭만 또는 높이만 초과한 얼굴은 통과하므로, 최대 크기 검사를 더 엄격하게 걸려면 `FaceValidationEvaluator.evaluate`의 해당 줄을 `&&`로 바꿔야 합니다.
+
+## Server 연동
+
+`app/server` 패키지는 Face Server의 multipart API를 그대로 감쌉니다. 응답 DTO의 JSON key와 실패 코드 문구는 Lite sample(`FaceSDKLite-CS-Kotlin 2.0.9`)의 `RetrofitService`, `Constants`와 동일합니다.
+
+| API | multipart part |
+|---|---|
+| `POST /compare` | `image_a`, `image_b`, `image_a_validate=N`, `image_b_validate=Y` |
+| `POST /liveness/multiframe/v2` | `images`(zip), `frame_counts`, `filename_extension=jpg` |
+
+```kotlin
+val config = FaceServerConfig(baseUrl = "https://stg-face.useb.co.kr/")
+
+when (val result = serverRepository.compare(config, referenceFaceJpeg, capturedFaceJpeg)) {
+    is ServerResult.Success -> result.value.isMatch // match_result == 1
+    is ServerResult.Failure -> show(result.error.message)
+}
+```
+
+서버는 실패도 HTTP 200으로 내려주고 `return_msg.return_code`로 구분하므로, `FaceServerRepository`는 HTTP status와 `return_code`를 모두 확인한 뒤에만 `Success`를 반환합니다. `SUCC-0000`이 아니면 Lite sample과 같은 사용자 문구로 변환한 `ServerError`가 됩니다.
+
+암호화 경로(`encrypt_mode`, `encrypted_image_a/b`, `encrypted_images`)는 요청 범위에서 제외했습니다. 적용하려면 파트 이름을 바꾸고 body를 `AES256` Base64 문자열로 교체한 뒤 `encrypt_mode=true` 파트를 추가하면 됩니다. `http://` endpoint를 사용할 경우 Android 9 이상에서는 별도 network security config가 필요합니다.
 
 ## 지원 범위
 
@@ -120,31 +304,31 @@ CLI 설치도 가능합니다.
 
 ```kotlin
 val config = SdkConfig(
-    enabledFeatures = SdkConfig.REQUIRED_FEATURES,
+    enabledExtensions = SdkConfig.REQUIRED_EXTENSIONS,
     policy = PolicyConfig(validationProfile = ValidationProfile.GENERAL),
-    warmupMode = WarmupMode.ENABLED_FEATURES,
+    warmupMode = WarmupMode.ENABLED_EXTENSIONS,
 )
 
 when (val initialized = engine.initialize(config, observer)) {
-    is EngineResult.Success -> Unit // READY 이후 detectFace 허용
+    is EngineResult.Success -> Unit // READY 이후 detect 호출 허용
     is EngineResult.Failure -> handle(initialized.error)
 }
 
-val result = engine.detectFace(frame)
-engine.close()
+val result = engine.detectFaceInSingleImage(frame)
+engine.deinitialize()
 ```
 
 상태 흐름은 아래처럼 고정됩니다.
 
 ```text
-NEW → PREPARING_MODEL → INITIALIZING_CORE → ENABLING_FEATURES
-    → WARMING_UP(optional) → READY → CLOSED
+NEW → PREPARING_MODEL → INITIALIZING_CORE → ENABLING_EXTENSIONS
+    → WARMING_UP(optional) → READY → DEINITIALIZED
                               └────→ FAILED
 ```
 
 - `SdkConfig`는 `initialize()` 호출 시 snapshot으로 고정됩니다.
 - 같은 engine instance의 native 호출은 `Mutex`로 직렬화됩니다.
-- `CLOSED` 또는 `FAILED` instance는 재사용하지 않고 `FaceEngineOwner`가 새 instance를 만듭니다.
+- `DEINITIALIZED` 또는 `FAILED` instance는 재사용하지 않고 `FaceEngineOwner`가 새 instance를 만듭니다.
 - Camera frame은 `ImageProxy` 소유 메모리를 참조하지 않고 NV21 `ByteArray`로 복사한 뒤 즉시 `close()`합니다.
 - 모든 SDK result는 `null`, `last_error`, 빈 face list를 확인하고 `EngineResult.Failure`로 변환합니다.
 
@@ -152,9 +336,20 @@ NEW → PREPARING_MODEL → INITIALIZING_CORE → ENABLING_FEATURES
 
 `facesdk-model-manifest.properties`는 model set ID, SDK version, 파일별 SHA-256을 보관합니다. 최초 실행은 app-private storage의 staging directory에 복사·검증한 뒤 최종 directory로 전환합니다. 다음 실행은 receipt가 일치하면 검증된 cache를 재사용합니다.
 
-Sample UI에서는 고객이 Initialize/Warm-up 순서를 직접 조작하지 않습니다. 시작 시 전체 `bin` directory를 model path로 전달하고 `DETECTION + ATTRIBUTE`를 활성화한 뒤 자동 warm-up합니다. Client Mode를 선택하면 설정에서 허용한 `FEATURE + LIVENESS` extension을 추가한 config로 안전하게 reinitialize하고 자동 warm-up합니다. extension model/license가 없으면 `Enable()`의 native error를 화면에 표시합니다. Warm-up image에 얼굴이 없더라도 detection 호출 자체의 예열은 인정하여 SDK `READY` 전환을 막지 않으며, 얼굴이 검출된 경우에만 extension별 warm-up을 추가 수행합니다.
+**model directory에는 manifest에 등재된 파일만 복사됩니다.** `assets/bin`에 있어도 manifest에 없으면 APK 용량만 차지하고 SDK는 그 파일을 볼 수 없습니다. 이 상태에서는 `Initialize`가 성공한 뒤 추론 단계에서만 `CanNotReadModel`이 나기 때문에 원인을 찾기 어렵습니다. `ModelManifestTest`가 `assets/bin`과 manifest 목록, 파일별 SHA-256, `SdkConfig.DEFAULT_MODEL_SET_ID`와 `manifest.id`의 일치를 함께 검사하므로, model package를 교체하면 이 test가 먼저 실패합니다. manifest는 다음처럼 다시 생성합니다.
 
-Validation preset은 `DISABLED`, 기존 AAR 기준의 `GENERAL`, 고객 숫자 입력을 받는 `CUSTOM`으로 구성합니다. `FINANCE`, `ENTERANCE` preset은 제거했습니다. CUSTOM은 pitch min/max, yaw/roll max, 얼굴 width/height 비율, 중앙 위치 허용률을 직접 입력하며 `SdkConfigValidator`가 범위를 검사합니다.
+```bash
+cd app/src/main/assets
+for f in $(ls bin | grep -v '^\.' | sort); do
+  echo "file.$f=$(shasum -a 256 "bin/$f" | cut -d' ' -f1)"
+done
+```
+
+Sample UI에서는 고객이 Initialize/Warm-up 순서를 직접 조작하지 않습니다. 시작 시 전체 `bin` directory를 model path로 전달하고 필수 `ATTRIBUTE` extension을 Enable한 뒤 자동 warm-up합니다. 얼굴 검출은 확장이 아니라 SDK 기본 기능이므로 별도 Enable이 필요하지 않습니다. Client Mode를 선택하면 설정에서 허용한 `FEATURE + ANTISPOOFING` extension을 추가한 config로 안전하게 reinitialize하고 자동 warm-up합니다. extension model/license가 없으면 `Enable()`의 native error를 화면에 표시합니다. Warm-up image에 얼굴이 없더라도 detection 호출 자체의 예열은 인정하여 SDK `READY` 전환을 막지 않으며, 얼굴이 검출된 경우에만 extension별 warm-up을 추가 수행합니다.
+
+Validation preset은 `ALCFaceValidationConfig`와 동일하게 `DISABLED`, `GENERAL`, `FINANCE`, `ENTRANCE`를 제공하고 고객 숫자 입력을 받는 `CUSTOM`을 추가합니다. 각 preset의 실제 값은 [검사 preset과 판정식](#검사-preset과-판정식)에 있습니다. CUSTOM은 pitch min/max, yaw/roll max, 얼굴 width/height 비율, 중앙 위치 허용률을 직접 입력하며 `SdkConfigValidator`가 범위를 검사합니다. 각 값에 `0`을 넣으면 그 검사만 끌 수 있습니다.
+
+preset은 `setByType`의 고정값이라 값을 바꿀 수 없으므로, 설정 화면의 **"이 값으로 CUSTOM 편집"** 은 현재 preset 값을 그대로 복사해 `CUSTOM`으로 전환합니다. "GENERAL에서 yaw만 완화" 같은 조정을 기준값을 다시 입력하지 않고 시작할 수 있습니다.
 
 ```kotlin
 val customPolicy = PolicyConfig(
@@ -166,6 +361,8 @@ val customPolicy = PolicyConfig(
 )
 ```
 
+`PolicyConfig`의 threshold 다섯 개(`faceQualityThreshold`, `antispoofingFaceQualityThreshold`, `livenessThreshold`, `faceMaskThreshold`, `landmarkThreshold`)도 설정의 **"판정 threshold"** 에서 조정합니다. 촬영 화면 하단에 실측값과 기준값이 나란히 보이므로, 특정 항목만 계속 `FAIL`이면 그 값을 보고 조정한 뒤 Mode를 다시 선택하면 됩니다. threshold는 model 버전에 종속적이므로 조정값은 검증 목적으로만 쓰고, 운영값은 model과 함께 관리해야 합니다. "SDK 기본값으로 되돌리기"는 preset과 threshold를 모두 `PolicyConfig()` 기본값으로 돌립니다.
+
 ## 기존 AAR Sample 대비 변경
 
 | Before | After |
@@ -173,7 +370,8 @@ val customPolicy = PolicyConfig(
 | AAR가 SDK와 integration policy를 함께 은닉 | JAR/JNI adapter와 policy를 source로 노출 |
 | Activity 중심 초기화/종료 | `FaceEngine`의 명시적 lifecycle |
 | 설정 변경 시 적용 시점이 불명확 | immutable initialization snapshot |
-| AAR 내부 validation preset | `GENERAL` source policy 공개 + 고객 `CUSTOM` 숫자 입력 |
+| AAR 내부 validation preset | `GENERAL`/`FINANCE`/`ENTRANCE` source policy 공개 + 고객 `CUSTOM` 숫자 입력 |
+| SDK/서버 개념이 sample 고유 이름으로 감춰짐 | Guide의 함수·타입 이름을 그대로 사용 |
 | Initialize/Warm-up을 사용자가 직접 선택 | 시작/Mode 선택 시 활성 기능 기준 자동 실행 |
 | model copy/version 관계가 불명확 | model manifest, hash, cache receipt |
 | UI thread와 native 호출 결합 가능 | ViewModel coroutine + native call serialization |
@@ -183,10 +381,72 @@ val customPolicy = PolicyConfig(
 
 - 기존 모바일용 `FaceSdkPro.aar` public API는 이 sample에서 변경하지 않습니다. 기존 고객은 AAR 경로를 계속 사용할 수 있습니다.
 - 새 장비용 contract는 기존 AAR API와 binary/source compatible하지 않습니다. 마이그레이션 시 import, 초기화, frame 입력, 종료 코드를 변경해야 합니다.
-- `SdkConfig`의 기본 필수 기능은 `DETECTION`에서 `DETECTION + ATTRIBUTE`로 변경되었습니다. 기존 신규-contract 시험 코드를 이미 사용 중이라면 config 변경이 필요합니다.
-- 이전 장비 Sample draft의 `ValidationProfile.FINANCE`, `ENTRANCE`는 제거되어 해당 enum을 사용한 시험 코드는 source compatible하지 않습니다. 고객 기준은 `CUSTOM`과 `customValidationRules`로 이전해야 합니다.
+- Guide 명칭 정렬 과정에서 `engine-core` contract의 이름이 바뀌었습니다. 이전 draft를 이미 사용 중이라면 `FaceFeature`→`SdkExtension`, `SdkConfig.enabledFeatures`→`enabledExtensions`, `detectFace`/`detectFaceInContinuousImage`→`detectFaceInSingleImage(FaceFrame)`, `cropFace`→`detectFaceInSingleImage(ByteArray, FaceCropSpec)`, `DetectedFace.trackingId`→`id`로 이전해야 합니다. 위 매핑표가 전체 목록입니다.
+- camera frame 검출은 `DetectFaceInContinuousImage`가 아니라 `DetectFaceInSingleImage`를 사용합니다. 참고 구현인 `ALCFaceDetection`과 같은 선택이며, 이 때문에 `DetectedFace.id`는 항상 `-1`입니다. 얼굴이 바뀌었는지 ID로 구분할 수 없으므로 liveness frame buffer는 얼굴이 검출되지 않은 frame을 경계로 비웁니다.
+- 얼굴 검출은 확장이 아니므로 `SdkExtension`에서 제외했고, 필수 확장은 `ATTRIBUTE` 하나입니다.
+- `ValidationProfile.FINANCE`, `ENTRANCE`는 Lite Guide의 preset과 맞추기 위해 다시 제공합니다.
+- `DetectionReport`의 `featureQuality`/`maskConfidence`/`livenessConfidence` float 필드는 confidence와 threshold, 판정을 함께 담는 `ThresholdCheck`/`MaskCheck`/`LivenessCheck`로 대체되었습니다.
 - 기존 XML sample의 minSdk 16과 달리 이 Compose sample은 minSdk 21입니다. API 16~20 장비는 별도 View-based UI module이 필요하지만 `engine-core` contract는 재사용할 수 있습니다.
 - `SdkConfig`, `FaceEngine`, `EngineErrorCode`를 고객 공개 API로 확정하기 전 semantic versioning과 deprecation 정책 검토가 필요합니다.
+
+## 얼굴이 검출되지 않을 때 확인하는 log
+
+camera preview는 뜨는데 얼굴이 잡히지 않을 때, 원인은 아래 네 구간 중 하나입니다.
+`FaceSdkSample` tag의 log가 각 구간을 구분해 줍니다.
+
+```bash
+adb logcat -s FaceSdkSample                        # 요약 log(1초에 한 줄)
+adb shell setprop log.tag.FaceSdkSample VERBOSE    # frame 단위 상세 log까지
+```
+
+요약 한 줄은 다음과 같습니다.
+
+```
+arrived=30 analyzed=12 face=0 drop.busy=18 infer=71ms fps=12.0 input=1280x720 view=270 sdk=0 base=270 user=90 mirror=true result=ERR_NO_FACE
+```
+
+대괄호 안은 추론 한 번을 SDK 호출 단위로 나눈 평균 시간입니다.
+
+```
+infer=1707ms [input=9 detect=131 landmark=28 mask=24 quality=812 fasQuality=298 liveness=405]
+```
+
+`input`은 `GetInputImageFromNV21Buffer`(NV21 회전 + BGR 변환), `detect`는 `DetectFaceInSingleImage`이고 나머지는 각 extension 호출입니다. 호출하지 않은 단계는 표시되지 않습니다. 추론이 느릴 때 어떤 extension을 끄거나 호출 빈도를 낮출지 이 값으로 정합니다. 얼굴이 검출되지 않은 frame은 extension을 호출하지 않으므로 `input`과 `detect`만 나옵니다. 촬영 화면 하단에도 debug build에서 같은 값과 가장 느린 단계를 표시합니다.
+
+| 증상 | 보이는 값 | 원인 |
+|---|---|---|
+| `첫 analyzer frame` log가 없음 | - | CameraX analyzer가 동작하지 않음. `camera bound` log와 권한을 확인 |
+| `arrived`만 늘고 `analyzed=0` | `drop.notReady` | engine이 READY가 아님. `init 실패` log 확인 |
+| `analyzed`가 `arrived`보다 크게 작음 | `drop.busy` | 추론이 camera fps를 못 따라감. 해상도/extension을 줄여야 함 |
+| `analyzed`는 도는데 `face=0` | `input=WxH view=D sdk=D` | SDK에 들어간 영상의 방향이 틀리거나 해상도가 낮음. 설정에서 방향 보정을 초기화해 자동 보정을 다시 돌리고, `input`이 1280x720인지 확인 |
+| 얼굴은 잡히는데 통과가 안 됨 | `result=`, `validation=` | 판정 단계에서 걸림. 상세 log의 `validation=` 항목이 실패 항목을 나열 |
+| 얼굴이 잡히면 `infer=`가 급등 | `[...]` 단계 분해 | extension 계산 비용. 가장 큰 단계에 해당하는 extension을 설정에서 끄고 다시 측정 |
+
+방향 문제를 볼 때 핵심은 `GetInputImageFromNV21Buffer` log입니다.
+
+```
+GetInputImageFromNV21Buffer nv21 640x480 direction=3 mirrored=true -> InputImage 480x640
+```
+
+`direction`은 `rotationDegrees / 90`이고 SDK는 이 값만큼 시계 방향으로 돌린 뒤 검출합니다
+(`com_alcherainc_facesdk_FaceSDK.cc`의 `transpose` + `flip` 구현).
+따라서 `InputImage`의 폭·높이가 사람이 서 있는 방향과 맞아야 검출됩니다.
+
+debug build에서는 같은 지표가 촬영 화면 하단에도 표시되므로, adb를 붙이기 어려운 IoT 장비에서는
+화면만 보고도 어느 구간에서 막혔는지 구분할 수 있습니다.
+
+### 추론 단계의 `CanNotReadModel`
+
+`Initialize`는 성공했는데 추론에서 "모델 파일을 읽는데 실패하였음"이 나오는 경우가 있습니다.
+model directory에는 asset 전체가 아니라 `facesdk-model-manifest.properties`에 등재된 파일만 복사되므로,
+필요한 model이 애초에 설치되지 않았을 수 있습니다. 초기화 log에 설치된 파일 목록이 그대로 남습니다.
+
+```
+model 준비 완료 id=... reused=true dir=/data/... files=19 [1.1q,1.2q,...,license.cer]
+```
+
+`files=`의 개수가 `assets/bin`의 파일 수보다 적다면 manifest 등재가 빠진 것입니다.
+manifest를 다시 생성하면 다음 실행에서 model directory가 통째로 교체됩니다.
 
 ## 실제 장비 검증 체크리스트
 
@@ -197,9 +457,10 @@ val customPolicy = PolicyConfig(
 - model/license 손상, 버전 불일치, native library load 실패
 - Release/R8 APK의 기능별 결과와 장시간 반복 실행 후 native memory 증가
 - croppedFace를 이용한 기준 사진 feature 추출과 촬영 얼굴 비교 threshold 검증
+- 실제 Face Server를 상대로 한 `/compare`, `/liveness/multiframe/v2` 응답과 `return_code` 처리
 - 고객사 Server API endpoint, 인증, timeout/retry, 개인정보 전송 정책 검증
 
-현재 확인하지 못한 리스크: 실제 IoT 장비의 camera HAL/rotation 차이, SDK license의 장비별 동작, ARM32 native runtime 결과, warm-up image 유효성 및 장시간 thermal 성능은 로컬 빌드만으로 검증할 수 없습니다. 앨범 기준 사진의 SDK 검출/feature 비교와 실제 Server 통신은 아직 구현 범위에 포함되지 않았습니다.
+현재 확인하지 못한 리스크: 실제 IoT 장비의 camera HAL/rotation 차이, SDK license의 장비별 동작, ARM32 native runtime 결과, warm-up image 유효성 및 장시간 thermal 성능은 로컬 빌드만으로 검증할 수 없습니다. Server 연동은 Lite sample의 요청 형식을 그대로 옮기고 `MockWebServer` 단위 테스트로만 확인했으므로, 실제 Face Server 응답과 인증 규격은 별도 검증이 필요합니다.
 
 ## Compose 선택
 
