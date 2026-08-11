@@ -24,25 +24,67 @@ app/src/main/assets/bin/         model 및 license.cer
 | SDK/JNI 호출 | `app/.../engine/AndroidFaceEngine.kt` |
 | SDK instance 생명주기 | `app/.../engine/FaceEngineOwner.kt` |
 | CameraX session | `app/.../camera/CameraSession.kt` |
-| YUV → NV21 변환 | `app/.../camera/ImageProxyNv21.kt` |
+| YUV → NV21 변환 | `app/.../camera/Nv21FrameConverter.kt`, `Nv21PlaneCopy.kt` |
+| 화면·SDK 회전 계산 | `engine-core/.../FrameOrientation.kt` |
+| 화면 방향 자동 보정 | `app/.../engine/OrientationCalibrator.kt` |
+| 장비에 저장하는 설정 | `app/.../settings/DeviceSettingsStore.kt` |
 | model 설치·검증·cache | `app/.../model/ModelStore.kt` |
+| Face Server 요청·응답 | `app/.../server/FaceServerRepository.kt` |
+| 서버 endpoint·DTO·실패 코드 | `app/.../server/FaceServerApi.kt`, `FaceServerContract.kt` |
+| 촬영 frame 앨범 저장 | `app/.../storage/CapturedImageGallery.kt` |
 | 공개 contract·설정 | `engine-core/.../FaceEngine.kt`, `SdkConfig.kt` |
 | validation 정책 | `engine-core/.../FaceValidation.kt` |
 
 UI 변경은 `app` 안에서 끝내고, Android/Compose와 무관한 contract 및 정책만 `engine-core`에 둡니다.
 
+## 2-1. 이름 규칙
+
+이 sample의 클래스·함수·필드 이름은 Guide 문서의 이름을 그대로 사용합니다. 새 코드를 추가할 때도 같은 규칙을 지킵니다.
+
+- SDK를 직접 호출하는 지점은 FaceSDK Guide의 Java API 이름을 씁니다(`detectFaceInSingleImage`, `maxDetectableCount` 등).
+- 서버 규격과 촬영 가이드는 Lite Guide의 이름을 씁니다(`ALCFaceResult` → `FaceResultCode`, `image_a_validate` 등).
+- 둘이 충돌하면 SDK 쪽을 우선하고, 선택 근거를 KDoc에 한 줄로 남깁니다.
+- Guide 표기가 서로 어긋나는 항목(pitch over/under, 마스크 판정 방향 등)은 [README의 매핑표](README.md#guide-명칭-매핑)에 정리되어 있습니다. 새로 발견하면 같은 표에 추가합니다.
+
+Guide 문서만으로 판단이 서지 않으면 문서 대신 두 개의 실제 구현을 확인합니다.
+
+```bash
+# 1. native API의 실제 signature
+javap -cp app/lib/AlcheraFaceSDK.jar com.alcherainc.facesdk.FaceSDK
+
+# 2. Lite sample이 호출하는 wrapper의 구현
+#    release-046-.../AlcheraFaceSDKPro/src/main/java/com/alcherainc/facesdk/pro/
+#      ALCFaceSDK.java                      threshold 기본값, check* 계산식, startSDK 순서
+#      extension/validation/ALCFaceValidationConfig.java   preset 값
+#      extension/validation/ALCFaceValidation.java         검사 항목 조합
+#      extension/detection/ALCFaceDetection.java           frame 처리 순서
+```
+
+수치나 판정 방향을 바꿀 때는 그 근거가 된 파일과 함수 이름을 KDoc에 남깁니다.
+
 ## 3. 반드시 유지할 SDK 규칙
 
 1. `initialize()` 완료와 `READY` 상태를 확인한 뒤 inference를 호출합니다.
 2. 같은 SDK instance의 native 호출은 동시에 실행하지 않습니다.
-3. `FAILED` 또는 `CLOSED` instance는 재사용하지 않고 새 instance를 생성합니다.
-4. `DETECTION + ATTRIBUTE`는 기본 기능으로 항상 초기화합니다.
-5. `FEATURE + LIVENESS`는 Client Mode에서 model이 준비된 경우 추가합니다.
+3. `FAILED` 또는 `DEINITIALIZED` instance는 재사용하지 않고 새 instance를 생성합니다.
+4. 얼굴 검출은 확장이 아니므로 Enable하지 않고, 필수 확장인 `ATTRIBUTE`는 항상 Enable합니다.
+5. `FEATURE + ANTISPOOFING`은 Client Mode에서 model이 준비된 경우 추가합니다.
 6. `ImageProxy` data는 별도 `ByteArray`로 복사한 뒤 반드시 `close()`합니다.
 7. native result의 `null`, 빈 face list, `last_error`를 모두 확인하고 `EngineResult.Failure`로 변환합니다.
 8. `Bitmap`, stream, native buffer의 소유권과 해제 시점을 변경할 때는 반복 실행으로 memory 증가 여부를 확인합니다.
+9. 새 입력 영상을 시작하면 `resetTrackState()`로 liveness frame buffer를 비웁니다. `CheckLivenessFromBGRImage`는 4 frame이 쌓이기 전까지 유효하지 않습니다. camera frame 검출에 `DetectFaceInSingleImage`를 쓰므로 얼굴 ID는 항상 `-1`이고, 대상이 바뀌었는지는 ID로 알 수 없습니다. 얼굴이 검출되지 않은 frame을 경계로 buffer를 비우는 현재 규칙을 유지하세요.
 
 UI에서 Initialize/Warm-up 버튼을 다시 노출하기보다는, 사용자가 Mode와 Config를 선택하면 `ViewModel`이 lifecycle을 순서대로 수행하도록 유지하는 것이 기본 방향입니다.
+
+## 3-1. 회전과 frame buffer의 불변식
+
+두 가지는 코드를 읽어서는 드러나지 않고, 깨져도 crash 없이 검출률만 떨어집니다. 관련 코드를 고칠 때 먼저 확인하세요.
+
+**`Preview`와 `ImageAnalysis`의 `targetRotation`은 항상 같아야 합니다.** `FrameOrientation`은 `PreviewView`가 쓰는 기준각과 `ImageProxy.imageInfo.rotationDegrees`가 같다는 전제 위에서 화면과 SDK 각도를 유도합니다. `CameraSession`의 `DisplayManager.DisplayListener`가 두 use case를 함께 갱신해 이 전제를 지킵니다. 한쪽만 바꾸는 코드를 추가하면 화면은 멀쩡한데 SDK 입력만 어긋납니다.
+
+각도 계산을 새로 추가하지 마세요. 화면은 `viewRotationDegrees`, SDK는 `sdkRotationDegrees`만 씁니다. 두 값의 부호가 다른 이유(회전과 좌우반전의 순서 차이)는 `FrameOrientation`의 KDoc과 `FrameOrientationTest`에 있습니다.
+
+**`Nv21FrameConverter`의 목적지 buffer는 재사용됩니다.** frame을 비동기로 오래 들고 있는 코드를 추가하면 다음 frame이 그 내용을 덮어씁니다. 현재는 `tryAcquireFrame()`의 `inferenceBusy`가 동시 처리 frame을 한 장으로 제한하고, `collectCapturedFrame`까지 모두 `inferenceBusy.set(false)` 이전에 끝나므로 안전합니다. 이 수명 결합을 바꾸려면 buffer를 복사하거나 `BUFFER_COUNT`를 늘려야 합니다.
 
 ## 4. 일반적인 변경 절차
 
@@ -58,13 +100,22 @@ UI에서 Initialize/Warm-up 버튼을 다시 노출하기보다는, 사용자가
 
 1. `app/lib`와 `assets/bin`을 새 package로 교체합니다.
 2. 두 ABI에서 필요한 `.so`가 모두 존재하는지 확인합니다.
-3. model manifest와 SHA-256을 갱신합니다.
+3. model manifest와 SHA-256을 갱신합니다. `assets/bin`의 **모든** 파일을 등재해야 합니다. 등재하지 않은 파일은 기기의 model directory로 복사되지 않고, 초기화는 통과한 뒤 추론에서만 `CanNotReadModel`로 드러납니다. `ModelManifestTest`가 이 누락을 검사합니다.
 4. clean install 후 최초 실행과 cache 재사용 실행을 각각 측정합니다.
 5. ARM32/ARM64에서 initialization, warm-up, detection 결과를 비교합니다.
 
 ### 새로운 화면 또는 Mode 추가
 
-화면 상태는 ViewModel이 소유하고 Composable에는 표현과 사용자 event 전달만 둡니다. 새로운 Mode가 SDK feature 구성을 바꾸면 기존 instance에 즉시 `Enable()`하지 말고, 명시적인 config snapshot으로 안전하게 reinitialize합니다.
+화면 상태는 ViewModel이 소유하고 Composable에는 표현과 사용자 event 전달만 둡니다. 새로운 Mode가 SDK extension 구성을 바꾸면 기존 instance에 즉시 `Enable()`하지 말고, 명시적인 config snapshot으로 안전하게 reinitialize합니다.
+
+### 서버 API 추가 또는 변경
+
+1. `FaceServerContract`에 경로와 파트 이름, 실패 코드 문구를 상수로 추가합니다.
+2. `FaceServerApi`에 `@Multipart` 함수를 추가합니다. 파트 이름은 Retrofit 파라미터가 아니라 `createFormData`의 첫 인자로 결정됩니다.
+3. `FaceServerRepository`에서 요청을 만들고 `call()`을 통해 HTTP status와 `return_code`를 모두 확인합니다. 서버는 실패도 HTTP 200으로 내려줍니다.
+4. `MockWebServer` 테스트로 실제 전송된 multipart 파트 이름과 실패 코드 처리를 검증합니다.
+
+암호화 경로가 필요해지면 파트 이름(`encrypted_*`)과 body 변환만 바꾸고, `encrypt_mode=true` 파트는 암호화할 때만 추가합니다. 평문 요청에 이 파트를 넣으면 서버가 거부합니다.
 
 ## 5. 작업 완료 전 검증
 
@@ -83,13 +134,31 @@ env JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
 
 - Android Studio `app` Run configuration으로 설치·실행
 - 앨범 이미지 회전 보정, 단일 얼굴 검출, 150px crop
-- 전면 camera 방향과 원형 guide 정렬
+- 전면 camera 방향과 원형 guide 정렬, 화면 비율이 다른 장비에서 preview 여백·상단 UI 침범 여부
+- 설정에서 "보정 초기화 후 자동 보정"을 누른 뒤 촬영 화면에서 방향이 스스로 맞춰지고, 재시작 후에도 그 값이 유지되는지 확인
+- `↻` 버튼으로 0/90/180/270도를 모두 거치면서 화면 방향과 앨범 저장본의 방향이 계속 일치하는지 확인. 저장본은 SDK가 받은 `InputImage`에서 만들어지므로 이 일치가 곧 SDK 입력이 맞다는 증거입니다
+- 가이드 원 위 배너의 안내 문구·`FaceResultCode`와 하단 수치 패널의 `실측값 / 기준값`이 서로 같은 판정을 가리키는지 확인
+- 설정의 "판정 threshold"와 "이 값으로 CUSTOM 편집"으로 값을 바꾼 뒤 Mode를 다시 선택하면 촬영 화면의 기준값이 따라 바뀌는지 확인
+- 앨범 저장 버튼(API 28 이하 권한 요청 포함)과 저장된 파일 확인. 촬영 1회에 `liveness1`~`liveness4` + `compare_image_b` + `compare_image_a` 6장이 남는지, `image_b`가 `liveness4`의 얼굴과 같은지 확인
 - 자동 촬영의 연속 frame 조건과 중복 촬영 방지
 - Client/Server Mode 전환 시 초기화 및 오류 표시
+- 실제 Face Server를 상대로 한 `/compare`, `/liveness/multiframe/v2` 성공·실패 응답
 - background/foreground 및 camera 권한 거부 후 복구
 - ARM32/ARM64 ABI별 debug/release APK
 
 성능 변경은 cold init, warm init, first inference, steady-state FPS, CPU, RAM, thermal을 같은 장비·SDK·model 조건에서 비교합니다. Debug APK 크기만으로 배포 용량을 판단하지 않습니다.
+
+## 5-1. 검출이 안 될 때의 진단
+
+`adb logcat -s FaceSdkSample`로 frame pipeline 요약을 봅니다. 어떤 구간에서 막혔는지 구분하는
+방법은 README의 "얼굴이 검출되지 않을 때 확인하는 log"에 정리했습니다.
+
+추론 자체가 느릴 때는 요약 log 대괄호 안의 단계 분해(`[input= detect= landmark= mask= quality= fasQuality= liveness=]`)를 봅니다. 각 단계는 별도의 SDK 호출이라 어느 extension이 비용을 쓰는지 바로 드러납니다. 값은 `DetectionReport.stages`(`InferenceStages`)에 담기고, 새 SDK 호출을 추가하면 여기에도 단계를 추가하세요.
+
+계측은 `app/.../diagnostics/FramePipelineTrace.kt` 한 곳에 모아 두었습니다. 새 단계를 추가할 때는
+frame마다 log를 남기지 말고 이 class에 counter를 추가하세요. 요약은 1초에 한 줄로 제한되고,
+frame 단위 log는 `setprop log.tag.FaceSdkSample VERBOSE`로만 켜집니다. 30fps에서 무조건 남기는
+log는 logcat을 덮을 뿐 아니라 문자열 할당으로 GC를 유발해 추론 FPS 자체를 떨어뜨립니다.
 
 ## 6. API 및 배포 주의사항
 
@@ -103,11 +172,13 @@ Commit/PR에는 변경 목적, 영향받는 lifecycle 단계, 검증한 ABI/API 
 
 ## 7. 현재 남은 우선 작업
 
-1. 기준 사진과 촬영 얼굴의 feature matching 및 threshold 정책 구현
-2. Server Mode endpoint·인증·timeout/retry·개인정보 처리 규격 확정
+1. Client Mode의 on-device feature matching(`ComputeDistance`) 및 threshold 정책 구현
+2. 실제 Face Server를 상대로 한 응답 검증과 인증·retry·개인정보 처리 규격 확정
 3. ARM32/ARM64 IoT 장비의 cold/warm 성능 측정
-4. Camera HAL별 rotation, mirror, YUV stride 검증
+4. Camera HAL별 rotation, mirror, YUV stride 검증. 자동 보정이 실패하는 장비가 있는지, `Nv21PlaneCopy`의 벌크 경로가 특이한 stride에서도 맞는지 실장비로 확인
 5. 장시간 반복 실행의 native memory 및 thermal 검증
 6. Release signing, Baseline Profile, Macrobenchmark 검토
 
-위 항목 중 Server 통신 규격과 고객별 matching threshold는 현재 제공된 정보만으로 확정할 수 없습니다.
+Server 요청 형식은 Lite sample에서 그대로 옮겼지만 실제 서버 응답으로 검증하지 못했고, 고객별 matching threshold도 현재 제공된 정보만으로는 확정할 수 없습니다.
+
+`ALCFaceValidation.extractFaceStatus`의 최대 크기 판정은 높이 검사와 폭 검사를 `||`로 묶습니다. 이 sample은 동작을 맞추기 위해 그대로 옮겼지만, 그 결과 폭 또는 높이 한쪽만 초과한 얼굴은 "너무 가까움"으로 걸리지 않습니다. SDK 팀에 의도된 동작인지 확인이 필요하며, 더 엄격한 기준이 필요하면 `FaceValidationEvaluator.evaluate`의 해당 줄을 `&&`로 바꾸면 됩니다.
