@@ -15,6 +15,24 @@ app/src/main/assets/bin/         model 및 license.cer
 
 두 경로는 Git에서 제외됩니다. SDK/model을 교체했다면 `app/src/main/assets/facesdk-model-manifest.properties`의 version, model ID, SHA-256을 함께 수정합니다.
 
+- clone한 뒤 한 번 `sh tools/git-hooks/install.sh`를 실행합니다. Git은 hook을 저장소에 담아 배포하지 못하므로 각자 설치해야 합니다.
+
+## 1-1. Jira 연동
+
+Jira는 **브랜치 이름, 커밋 메시지, PR 제목**에서 이슈 키를 읽어 해당 이슈의 개발 패널에 붙입니다. 이슈 키를 적는 것만으로는 아무 일도 일어나지 않고, Jira 사이트에 GitHub for Jira 앱을 설치해 이 저장소를 연결해 두어야 동작합니다. 연결은 Jira 사이트 관리자와 저장소 admin 권한이 필요한 설정 작업이며, 한 번 연결하면 Jira가 스스로 읽어 가므로 CI 배선은 필요 없습니다.
+
+키는 문자열 어디에 있어도 앞뒤가 영숫자만 아니면 인식되므로, Jira가 제안하는 브랜치 이름을 그대로 쓸 필요는 없습니다. 그 이름은 이슈 요약을 기계적으로 slug로 바꾼 것이라 `IoT`가 `io-t`로 깨집니다. 아래 규칙을 씁니다.
+
+```text
+브랜치   Feature/02-FASMH-84-facesdk-bgr14.4-IoT-20260812
+커밋     FASMH-84 결과 화면이 서버의 얼굴 비교를 감추고 있던 것을 고침
+PR 제목  FASMH-84: Client Mode 얼굴 비교 추가와 제품화 정비
+```
+
+커밋의 키는 손으로 적지 않습니다. `tools/git-hooks/prepare-commit-msg`가 브랜치 이름에서 키를 뽑아 제목 앞에 붙입니다. 손으로 적는 규칙은 반드시 빠지고, 키가 빠진 커밋은 Jira에 조용히 누락됩니다.
+
+hook은 붙일 근거가 없으면 아무것도 하지 않고 커밋을 통과시킵니다. 키가 없는 브랜치(`main` 등), rebase 중처럼 HEAD가 브랜치를 가리키지 않는 경우, merge와 squash 커밋, 이미 키가 적힌 메시지가 여기 해당합니다. 커밋을 막는 hook이 아닙니다.
+
 ## 2. 수정 위치 찾기
 
 | 작업 | 주요 파일 |
