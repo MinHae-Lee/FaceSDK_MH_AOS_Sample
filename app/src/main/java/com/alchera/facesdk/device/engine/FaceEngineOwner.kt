@@ -14,7 +14,9 @@ import com.alchera.facesdk.device.core.EngineState
 import com.alchera.facesdk.device.core.FaceBox
 import com.alchera.facesdk.device.core.FaceCropSpec
 import com.alchera.facesdk.device.core.FaceEngine
+import com.alchera.facesdk.device.core.FaceFeature
 import com.alchera.facesdk.device.core.FaceFrame
+import com.alchera.facesdk.device.core.FaceMatch
 import com.alchera.facesdk.device.core.SdkConfig
 import com.alchera.facesdk.device.core.SingleImageReport
 import kotlinx.coroutines.sync.Mutex
@@ -60,16 +62,10 @@ class FaceEngineOwner(
 
     suspend fun discardRetainedFrames() = engine.discardRetainedFrames()
 
+    suspend fun compareFeatures(reference: FaceFeature, captured: FaceFeature): EngineResult<FaceMatch> =
+        engine.compareFeatures(reference, captured)
+
     suspend fun resetTrackState(): EngineResult<Unit> = engine.resetTrackState()
 
     suspend fun deinitialize(): EngineResult<Unit> = ownerMutex.withLock { engine.deinitialize() }
-
-    fun notReadyFailure(): EngineResult.Failure = EngineResult.Failure(
-        EngineError(
-            EngineErrorCode.INVALID_STATE,
-            EngineStage.INFERENCE,
-            "SDK가 READY 상태가 아닙니다. 현재 상태=${engine.state}",
-            "initialize(config)를 먼저 호출하세요.",
-        ),
-    )
 }

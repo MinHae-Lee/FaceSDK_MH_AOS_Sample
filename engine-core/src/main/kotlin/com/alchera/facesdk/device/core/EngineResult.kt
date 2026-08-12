@@ -90,8 +90,3 @@ enum class FaceSdkError(val description: String) {
         }
     }
 }
-
-inline fun <T, R> EngineResult<T>.map(transform: (T) -> R): EngineResult<R> = when (this) {
-    is EngineResult.Success -> EngineResult.Success(transform(value))
-    is EngineResult.Failure -> this
-}

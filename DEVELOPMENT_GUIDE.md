@@ -15,6 +15,24 @@ app/src/main/assets/bin/         model 및 license.cer
 
 두 경로는 Git에서 제외됩니다. SDK/model을 교체했다면 `app/src/main/assets/facesdk-model-manifest.properties`의 version, model ID, SHA-256을 함께 수정합니다.
 
+- clone한 뒤 한 번 `sh tools/git-hooks/install.sh`를 실행합니다. Git은 hook을 저장소에 담아 배포하지 못하므로 각자 설치해야 합니다.
+
+## 1-1. Jira 연동
+
+Jira는 **브랜치 이름, 커밋 메시지, PR 제목**에서 이슈 키를 읽어 해당 이슈의 개발 패널에 붙입니다. 이슈 키를 적는 것만으로는 아무 일도 일어나지 않고, Jira 사이트에 GitHub for Jira 앱을 설치해 이 저장소를 연결해 두어야 동작합니다. 연결은 Jira 사이트 관리자와 저장소 admin 권한이 필요한 설정 작업이며, 한 번 연결하면 Jira가 스스로 읽어 가므로 CI 배선은 필요 없습니다.
+
+키는 문자열 어디에 있어도 앞뒤가 영숫자만 아니면 인식되므로, Jira가 제안하는 브랜치 이름을 그대로 쓸 필요는 없습니다. 그 이름은 이슈 요약을 기계적으로 slug로 바꾼 것이라 `IoT`가 `io-t`로 깨집니다. 아래 규칙을 씁니다.
+
+```text
+브랜치   Feature/02-FASMH-84-facesdk-bgr14.4-IoT-20260812
+커밋     FASMH-84 결과 화면이 서버의 얼굴 비교를 감추고 있던 것을 고침
+PR 제목  FASMH-84: Client Mode 얼굴 비교 추가와 제품화 정비
+```
+
+커밋의 키는 손으로 적지 않습니다. `tools/git-hooks/prepare-commit-msg`가 브랜치 이름에서 키를 뽑아 제목 앞에 붙입니다. 손으로 적는 규칙은 반드시 빠지고, 키가 빠진 커밋은 Jira에 조용히 누락됩니다.
+
+hook은 붙일 근거가 없으면 아무것도 하지 않고 커밋을 통과시킵니다. 키가 없는 브랜치(`main` 등), rebase 중처럼 HEAD가 브랜치를 가리키지 않는 경우, merge와 squash 커밋, 이미 키가 적힌 메시지가 여기 해당합니다. 커밋을 막는 hook이 아닙니다.
+
 ## 2. 수정 위치 찾기
 
 | 작업 | 주요 파일 |
@@ -118,6 +136,18 @@ UI에서 Initialize/Warm-up 버튼을 다시 노출하기보다는, 사용자가
 
 암호화 경로가 필요해지면 파트 이름(`encrypted_*`)과 body 변환만 바꾸고, `encrypt_mode=true` 파트는 암호화할 때만 추가합니다. 평문 요청에 이 파트를 넣으면 서버가 거부합니다.
 
+응답 DTO를 추가할 때는 반드시 field에 `@SerializedName`을 붙이세요. AGP 8은 R8 full mode가
+기본이고, R8 full mode는 generic signature로만 참조되는 type을 도달 불가로 판단합니다. 응답 DTO는
+`Response<T>`에만 등장하고 Gson이 reflection으로 채우므로, keep 규칙이 없으면 class가 통째로
+사라집니다. 그러면 debug build는 정상인데 release build에서만 서버 응답이 조용히 기본값(`0`,
+`false`)으로 파싱됩니다. `proguard-rules.pro`의 규칙은 `@SerializedName`을 기준으로 class를
+찾으므로 DTO를 추가해도 규칙은 고치지 않아도 되지만, annotation을 빼먹으면 그 DTO만 조용히
+사라집니다. `assembleRelease`에 붙은 `verifyReleaseJsonKeys` task가 packaging된 dex에서 JSON key
+존재를 확인하므로, 이 검증이 실패하면 규칙이나 annotation을 점검하세요.
+
+HTTP body logging은 붙이지 않습니다. 이 채널로 얼굴 이미지가 오가므로 logcat에 남기면 개인정보가
+단말에 평문으로 쌓입니다. 통신을 봐야 할 때만 debug build에 일시적으로 추가하고 되돌립니다.
+
 ## 5. 작업 완료 전 검증
 
 JDK를 명시해야 한다면 macOS 기준으로 다음과 같이 실행할 수 있습니다.
@@ -149,6 +179,32 @@ env JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
 
 성능 변경은 cold init, warm init, first inference, steady-state FPS, CPU, RAM, thermal을 같은 장비·SDK·model 조건에서 비교합니다. Debug APK 크기만으로 배포 용량을 판단하지 않습니다.
 
+**Server Mode는 release build로도 확인해야 합니다.** R8이 응답 DTO를 지워도 debug build에서는
+드러나지 않습니다. `assembleRelease`가 `verifyReleaseJsonKeys`로 dex를 검사하지만, 실제 서버 응답을
+받아 값이 채워지는지는 signing한 release APK로 한 번 확인하세요.
+
+**얼굴 비교는 계측 test로 확인합니다.** 결과가 화면에 나오려면 카메라 앞에 사람이 있어야 해서
+수동 확인이 어렵습니다. `FaceCompareInstrumentedTest`가 app에 동봉된 warm-up 얼굴 image로
+`ExtractFeature`와 `ComputeDistance`를 직접 호출하므로, 장비를 연결하고 아래를 실행하면 됩니다.
+
+```bash
+./gradlew :app:connectedDebugAndroidTest
+```
+
+Gradle 실행기가 network를 막는 환경에서는 test APK를 직접 돌립니다.
+
+```bash
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w \
+  -e class com.alchera.facesdk.device.engine.FaceCompareInstrumentedTest \
+  com.alchera.facesdk.device.sample.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+이 test는 같은 얼굴끼리의 거리가 0인지만 봅니다. 다른 사람을 구분하는지는 얼굴 image 두 장이
+필요해 자동화하지 않았으므로, threshold를 조정할 때는 고객 데이터로 직접 확인하세요.
+
 ## 5-1. 검출이 안 될 때의 진단
 
 `adb logcat -s FaceSdkSample`로 frame pipeline 요약을 봅니다. 어떤 구간에서 막혔는지 구분하는
@@ -168,13 +224,14 @@ log는 logcat을 덮을 뿐 아니라 문자열 할당으로 GC를 유발해 추
 - public API를 제거하거나 이름을 바꿔야 한다면 deprecation 기간과 migration 예시를 먼저 준비합니다.
 - model, license, 고객 endpoint, 인증정보, keystore는 commit하지 않습니다.
 - Release APK는 고객사 keystore로 signing하고 실제 대상 장비에서 확인합니다.
+- 배포 용량은 APK 크기만 보지 말고 설치 후 `files/facesdk/models`와 추출된 `lib/`까지 더해서 봅니다. README의 "용량"에 실측값과 줄일 수 있는 항목을 정리해 두었습니다.
 
 Commit/PR에는 변경 목적, 영향받는 lifecycle 단계, 검증한 ABI/API level, 하위 호환성 영향, 확인하지 못한 실장비 리스크를 기록합니다.
 
 ## 7. 현재 남은 우선 작업
 
-1. Client Mode의 on-device feature matching(`ComputeDistance`) 및 threshold 정책 구현
-2. 실제 Face Server를 상대로 한 응답 검증과 인증·retry·개인정보 처리 규격 확정
+1. 실제 Face Server를 상대로 한 응답 검증과 인증·retry·개인정보 처리 규격 확정
+2. Client Mode `faceMatchThreshold`(0.3338)를 고객 데이터로 검증. 현재 값은 wrapper의 얼굴 대 얼굴 기본값을 그대로 쓴 것이라 오인식/오거부 비율을 실제 모집단으로 확인하지 못했습니다
 3. ARM32/ARM64 IoT 장비의 cold/warm 성능 측정
 4. Camera HAL별 rotation, mirror, YUV stride 검증. 자동 보정이 실패하는 장비가 있는지, `Nv21PlaneCopy`의 벌크 경로가 특이한 stride에서도 맞는지 실장비로 확인
 5. 장시간 반복 실행의 native memory 및 thermal 검증

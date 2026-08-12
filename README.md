@@ -11,7 +11,7 @@ IoT·전용 Android 장비에서 FaceSDK를 `.aar` 없이 직접 통합하고, �
     → 원형 가이드 기반 촬영 → 검출/Liveness 결과
 ```
 
-`Client Mode`는 `FeatureExtension`·`AntispoofingExtension`까지 Enable해 단말에서 품질과 liveness를 판정합니다. `Server Mode`는 `AttributeExtension`만 Enable하고 `POST /compare`·`POST /liveness/multiframe/v2`로 Face Server에 판정을 요청합니다. Server URL을 비워두면 기본 주소 `https://stg-face.useb.co.kr/`를 사용하며, 암호화(`encrypt_mode`) 경로는 이 sample의 범위가 아닙니다.
+`Client Mode`는 `FeatureExtension`·`AntispoofingExtension`까지 Enable해 단말에서 품질, liveness, 그리고 기준 사진과의 동일인 여부까지 판정합니다. `Server Mode`는 `AttributeExtension`만 Enable하고 `POST /compare`·`POST /liveness/multiframe/v2`로 Face Server에 판정을 요청합니다. Server URL을 비워두면 기본 주소 `https://stg-face.useb.co.kr/`를 사용하며, 암호화(`encrypt_mode`) 경로는 이 sample의 범위가 아닙니다.
 
 촬영 화면은 장비마다 다른 화면 비율에 대응하기 위해 `PreviewView`를 남는 영역 전체에 채우고 `FILL_CENTER`로 중앙을 잘라 표시합니다. 고정 비율을 강제하면 세로로 긴 화면에서 preview가 영역을 넘어가 상단 UI를 덮고 좌우에 흰 여백이 남습니다. 원형 가이드는 화면의 짧은 변을 기준으로 크기를 계산하므로 해상도와 무관하게 유지됩니다. 다만 통과 판정은 preview가 아니라 `ImageAnalysis` frame 좌표로 수행하므로, 화면에서 잘려 보이는 영역도 검출 대상에는 포함됩니다.
 
@@ -180,6 +180,10 @@ Lite sample은 native API를 직접 부르지 않고 `AlcheraFaceSDKPro` AAR의 
 - Lite Guide의 `ALCFaceValidationInfo` 표와 `ALCFaceResult` 표는 pitch over/under 설명이 서로 반대입니다. `ALCFaceResult`의 주석(`errPitchOver`=고개를 내렸을 때)과 Lite sample의 안내 문구(`errPitchOver`→"고개를 들어주세요.")가 서로 일치하므로 그쪽을 따릅니다. 즉 `pitchDegree`가 커질수록 고개를 숙인 상태이고, `isValidPitchOver`는 `pitchDegree < pitchMax`입니다.
 - 마스크는 Lite Guide의 "Threshold 보다 낮을 경우 마스크 착용으로 판단"에 따라 다른 판정과 방향이 반대이므로, 헷갈리지 않도록 `ThresholdCheck`가 아닌 별도 타입 `MaskCheck.isMasked`로 노출합니다.
 - `CheckLivenessFromBGRImage`는 4 frame이 쌓여야 유효하므로, 그 전까지 `LivenessCheck.check`는 `null`이고 촬영 완료로 판정하지 않습니다.
+- 얼굴 비교는 `FeatureExtension.ExtractFeature`로 512차원 vector를 뽑아 `ComputeDistance`로 거리를 재는 방식입니다. **거리는 작을수록 같은 사람**이라 다른 threshold와 부등호 방향이 반대이므로, `ThresholdCheck`를 쓰지 않고 별도 타입 `FaceMatch`로 노출합니다. 서버 `/compare`의 `similarity_confidence`는 반대로 클수록 같은 사람이며 model도 다르므로, 두 수치를 직접 비교하면 안 됩니다. 화면에서도 각각 "On-device 검출"과 "Face Server" 카드로 나누어 표시합니다.
+- 실장비(UBio-X Face Premium) 실측값입니다. 같은 얼굴끼리는 거리 `-1.2e-7`(사실상 0)에 확률 100%, 다른 사람끼리는 거리 `0.5581`에 확률 1.7%가 나와 기본 threshold `0.3338`을 사이에 두고 갈립니다. 부동소수 오차로 거리가 아주 작은 음수가 될 수 있습니다.
+- `PolicyConfig.faceMatchThreshold` 기본값 `0.3338f`는 wrapper의 얼굴 대 얼굴 1:1 인증 기준(`ALCFaceAuth.FACE_MATCHING_THRESHOLD`)입니다. 신분증 사진처럼 화질이 다른 입력을 비교한다면 wrapper는 더 엄격한 `0.26f`(`ALCIDAuth.FACE_MATCHING_DISTANCE`)를 씁니다. 함께 표시하는 확률은 wrapper의 `extractConfidence`와 같은 식으로 환산한 표시용 값이며, 통과 판정은 거리와 threshold로만 합니다. wrapper는 이 환산에 Apache commons-math를 쓰지만 그 library 하나가 이 app 전체 code보다 커서, 정규분포 누적함수를 직접 두고 교과서 값으로 검증합니다(`FaceMatchConfidenceTest`).
+- 특징 vector는 생체정보이므로 화면 상태나 log에 싣지 않습니다. ViewModel 내부에만 보관하고 화면에는 비교 결과인 `FaceMatch`만 내보냅니다.
 - `PolicyConfig.livenessThreshold`는 Client Mode 전용이며 `ALCFaceSDK.livenessThreshold`와 같은 `0.8808f`입니다. Server Mode는 Face Server가 다른 model로 판정하므로 이 값을 쓰지 않고 응답의 `threshold_info.auto_approve.min`과 `is_live`를 그대로 따릅니다. 앱이 임의의 기준으로 서버 판정을 다시 매기면 서버와 결론이 갈리기 때문입니다. threshold는 model 버전에 종속적이므로 `ALCFaceSDK`는 model을 원격에서 받을 때 asset 서버 응답으로 덮어쓰지만, 이 sample은 model을 asset에 동봉하므로 model 교체 시 값을 직접 갱신해야 합니다.
 
 ### 검사 preset과 판정식
@@ -289,21 +293,53 @@ CLI 설치도 가능합니다.
 ./gradlew :app:installDebug
 ```
 
-## APK 용량
+## 용량
 
-동일 장비용 APK끼리 비교해야 합니다. 2026-08-10 로컬 산출물 기준은 다음과 같습니다.
+2026-08-12 로컬 산출물과 실장비(UBio-X Face Premium, Android 11 / API 30, arm64-v8a) 실측입니다.
+model package를 40개 전량으로 바로잡은 뒤의 값이므로, 그 이전 문서의 수치와는 비교하지 마세요.
 
-| 산출물 | ABI | 크기 |
+### release APK 구성
+
+| 항목 | 크기 | 비중 |
 |---|---:|---:|
-| 기존 Sample debug | ARM64 | 약 21MB |
-| 새 Sample debug | ARM64 | 약 25MB |
-| 새 Sample debug | ARM32 | 약 24MB |
-| 새 Sample release (R8/resource shrink) | ARM64 | 약 14MB |
-| 새 Sample release (R8/resource shrink) | ARM32 | 약 13MB |
+| `assets/bin` (model 40개 + license) | 45.7MB | 70% |
+| `lib/*.so` (FaceSDK native) | 15.9MB | 24% |
+| `classes.dex` (이 sample의 code 전체) | 3.2MB | 5% |
+| 그 외 resource | 0.6MB | 1% |
+| **arm64 release APK (압축 후)** | **52.8MB** | |
 
-기존의 약 37MB universal debug APK는 ARM32/ARM64 native library를 모두 포함하고 R8이 적용되지 않은 개발 산출물이었습니다. APK 내부의 큰 비중은 FaceSDK native library와 model/license입니다. 비교 가능한 ARM64 debug의 약 4MB 차이는 Compose, CameraX 및 새 진단/runtime code가 함께 포함된 차이이므로 Compose만의 증가분으로 단정할 수 없습니다. 현재는 universal APK 생성을 끄고 ABI split을 적용했으며, 사용하지 않는 Compose icon/tooling dependency도 제거했습니다.
+**APK의 94%가 고객사에서 제공하는 SDK binary와 model입니다.** 이 sample의 code를 어떻게 줄여도
+전체 용량은 거의 움직이지 않습니다. R8과 resource shrink, ABI split은 이미 적용되어 있어
+`classes.dex` 3.2MB에서 더 짜낼 여지는 크지 않습니다.
 
-고객사 배포 용량 평가는 debug APK가 아니라 signing된 ABI별 release APK 또는 App Bundle의 device-specific download size로 수행해야 합니다.
+### 실제로 부담이 되는 곳은 설치 후 용량
+
+같은 파일이 단말에 두 번씩 존재합니다.
+
+| 위치 | 크기 | 이유 |
+|---|---:|---|
+| `base.apk` | 52.8MB | 설치된 APK 자체 |
+| `.../lib/arm64` | 16MB | `useLegacyPackaging = true`라서 설치 시 `.so`를 APK 밖으로 풀어 둔다 |
+| `files/facesdk/models` | 53MB | `Initialize(String)`이 file path만 받으므로 `ModelStore`가 assets에서 복사한다 |
+| **합계** | **약 122MB** | APK 크기의 약 2.3배 |
+
+### 줄일 수 있는 것과 그 대가
+
+**`.so` 중복 16MB.** `useLegacyPackaging = false`로 두면 OS가 APK 안의 `.so`를 그대로
+mmap하므로 사본이 생기지 않고 설치도 빨라집니다. 다만 이 설정은 API 23부터만 동작하므로
+`minSdk`를 21에서 23으로 올려야 합니다. 지금 `minSdk 21`과 CameraX 1.4.x는 API 21/22 장비를
+지원하려고 의도적으로 고른 값입니다. 실제 타깃이 API 23 미만을 포함하지 않는다면(확인된
+장비는 API 30입니다) 이 16MB는 한 줄로 회수할 수 있습니다. 바꾼 뒤에는 native library가
+`System.loadLibrary`로만 열리는지 실장비에서 반드시 확인해야 합니다. dlopen으로 경로를 직접
+여는 SDK는 추출본이 없으면 실패합니다.
+
+**model 중복 53MB.** SDK가 file path만 받으므로 복사 자체는 없앨 수 없습니다. 없애려면 model을
+APK에 넣지 않고 provisioning 단계에서 단말에 직접 넣는 방식으로 바꿔야 합니다. kiosk처럼
+설치 이미지를 직접 만드는 환경이라면 APK와 설치 용량을 동시에 45MB씩 줄일 수 있지만,
+"APK 하나만 설치하면 동작한다"는 지금의 편의는 사라집니다.
+
+용량 평가는 debug APK가 아니라 signing된 ABI별 release APK로 하고, 위 표처럼 설치 후
+`files/` 사용량까지 합쳐서 봐야 합니다.
 
 ## 고객사 lifecycle
 
@@ -350,7 +386,7 @@ for f in $(ls bin | grep -v '^\.' | sort); do
 done
 ```
 
-Sample UI에서는 고객이 Initialize/Warm-up 순서를 직접 조작하지 않습니다. 시작 시 전체 `bin` directory를 model path로 전달하고, 설정에서 허용한 `FEATURE + ANTISPOOFING`까지 포함해 Client Mode와 같은 구성으로 Enable한 뒤 자동 warm-up합니다. 얼굴 검출은 확장이 아니라 SDK 기본 기능이므로 별도 Enable이 필요하지 않습니다. 최초 init과 warm-up은 이 한 번뿐입니다. 그 뒤 Mode를 오가거나 설정을 바꿔도 `reconfigure()`가 살아 있는 instance에 값만 다시 적용하므로 기다릴 일이 없습니다. threshold와 검사 기준은 SDK에 넣지 않고 Kotlin에서 비교하므로 SDK 호출이 아예 필요 없고, 검출 설정은 실시간 setter가 있으며, extension은 살아 있는 instance에도 `Enable()`할 수 있습니다. SDK에 extension을 되돌리는 `Disable()`이 없으므로 한 번 켠 extension은 그대로 두고 추론에서 쓸지 여부만 config로 정합니다. 그래서 Server Mode로 넘어가도 `FEATURE + ANTISPOOFING` 계산은 빠지고 초기화는 일어나지 않습니다. 전체 초기화로 되돌아가는 경우는 model set 교체뿐입니다. extension model/license가 없으면 `Enable()`의 native error를 화면에 표시합니다. Warm-up image에 얼굴이 없더라도 detection 호출 자체의 예열은 인정하여 SDK `READY` 전환을 막지 않으며, 얼굴이 검출된 경우에만 extension별 warm-up을 추가 수행합니다.
+Sample UI에서는 고객이 Initialize/Warm-up 순서를 직접 조작하지 않습니다. **app이 켜지면 버튼을 누르기 전에 SDK를 미리 올립니다.** 이 장비에서 init은 7.1초가 걸리고 그중 6초가 extension model 로딩이라, 버튼을 누른 뒤에 시작하면 그 시간을 사용자가 그대로 기다립니다. 시작 화면을 읽는 동안 배경에서 올려 두면 누르는 즉시 다음 화면으로 넘어가고, 아직 준비 중일 때 눌렀다면 그 요청을 기억해 두었다가 끝나는 즉시 이동합니다(`DeviceSampleUiState.pendingStep`). 그래서 화면 이동을 막는 조건은 "engine이 바쁨"(`isInitializing`)이 아니라 "사용자가 요청한 전환을 기다리는 중"(`isAwaitingEngine`)입니다. 전자로 막으면 app을 켠 직후 몇 초 동안 설정 버튼까지 먹통이 됩니다. 시작 시 전체 `bin` directory를 model path로 전달하고, 설정에서 허용한 `FEATURE + ANTISPOOFING`까지 포함해 Client Mode와 같은 구성으로 Enable한 뒤 자동 warm-up합니다. 얼굴 검출은 확장이 아니라 SDK 기본 기능이므로 별도 Enable이 필요하지 않습니다. 최초 init과 warm-up은 이 한 번뿐입니다. 그 뒤 Mode를 오가거나 설정을 바꿔도 `reconfigure()`가 살아 있는 instance에 값만 다시 적용하므로 기다릴 일이 없습니다. threshold와 검사 기준은 SDK에 넣지 않고 Kotlin에서 비교하므로 SDK 호출이 아예 필요 없고, 검출 설정은 실시간 setter가 있으며, extension은 살아 있는 instance에도 `Enable()`할 수 있습니다. SDK에 extension을 되돌리는 `Disable()`이 없으므로 한 번 켠 extension은 그대로 두고 추론에서 쓸지 여부만 config로 정합니다. 그래서 Server Mode로 넘어가도 `FEATURE + ANTISPOOFING` 계산은 빠지고 초기화는 일어나지 않습니다. 전체 초기화로 되돌아가는 경우는 model set 교체뿐입니다. extension model/license가 없으면 `Enable()`의 native error를 화면에 표시합니다. Warm-up image에 얼굴이 없더라도 detection 호출 자체의 예열은 인정하여 SDK `READY` 전환을 막지 않으며, 얼굴이 검출된 경우에만 extension별 warm-up을 추가 수행합니다.
 
 Validation preset은 `ALCFaceValidationConfig`와 동일하게 `DISABLED`, `GENERAL`, `FINANCE`, `ENTRANCE`를 제공하고 고객 숫자 입력을 받는 `CUSTOM`을 추가합니다. 각 preset의 실제 값은 [검사 preset과 판정식](#검사-preset과-판정식)에 있습니다. CUSTOM은 pitch min/max, yaw/roll max, 얼굴 width/height 비율, 중앙 위치 허용률을 직접 입력하며 `SdkConfigValidator`가 범위를 검사합니다. 각 값에 `0`을 넣으면 그 검사만 끌 수 있습니다.
 

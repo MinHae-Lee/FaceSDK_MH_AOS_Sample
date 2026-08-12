@@ -13,8 +13,8 @@ import org.junit.Test
 class CapturedImageCompositionTest {
     @Test
     fun bothModesUseTheSameFrameTarget() {
-        assertEquals(4, state(SampleMode.CLIENT).requiredCaptureFrames)
-        assertEquals(4, state(SampleMode.SERVER).requiredCaptureFrames)
+        assertEquals(4, state(SampleMode.CLIENT).capturedFrameTarget)
+        assertEquals(4, state(SampleMode.SERVER).capturedFrameTarget)
     }
 
     @Test
@@ -28,7 +28,7 @@ class CapturedImageCompositionTest {
             for (target in targets) {
                 val completed = state(mode)
                     .copy(capturedFrameTarget = target)
-                    .let { it.copy(capturedFrameCount = it.requiredCaptureFrames) }
+                    .let { it.copy(capturedFrameCount = it.capturedFrameTarget) }
 
                 assertEquals("mode=$mode target=$target", target + 2, completed.capturedImageCount)
             }
@@ -40,7 +40,7 @@ class CapturedImageCompositionTest {
     fun aSingleFrameTargetIsIndependentOfTheSdkLivenessRequirement() {
         val single = state(SampleMode.CLIENT).copy(capturedFrameTarget = 1)
 
-        assertEquals(1, single.requiredCaptureFrames)
+        assertEquals(1, single.capturedFrameTarget)
         assertEquals(4, FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES)
         assertEquals(3, single.copy(capturedFrameCount = 1).capturedImageCount)
     }

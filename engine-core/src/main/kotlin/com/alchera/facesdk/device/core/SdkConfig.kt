@@ -106,6 +106,7 @@ data class DetectionConfig(
  * | [antispoofingFaceQualityThreshold] | `antispoofingFaceQualityThreshold` | 0.0~1.0 | 0.5648 |
  * | [faceMaskThreshold] | `maskThreshold` | 0.0~1.0 | 0.5 |
  * | [landmarkThreshold] | `landmarkThreshold` | 0.0~1.0 | 0.9 |
+ * | [faceMatchThreshold] | `ALCFaceAuth.FACE_MATCHING_THRESHOLD` | 0.0~1.0 | 0.3338 |
  *
  * threshold는 모델 버전에 종속적이다. `ALCFaceSDK`는 `startSDK(assetBaseUrl, hasLiveness)`로
  * 모델을 원격에서 받을 때 asset 서버의 응답(`bestShot.aq/q/l/m`, `liveness.n`)으로 위 값을 덮어쓴다.
@@ -126,6 +127,17 @@ data class PolicyConfig(
     val antispoofingFaceQualityThreshold: Float = 0.5648f,
     val faceMaskThreshold: Float = 0.5f,
     val landmarkThreshold: Float = 0.9f,
+    /**
+     * 같은 사람으로 볼 최대 특징 거리. `FeatureExtension.ComputeDistance`의 결과와 비교한다.
+     *
+     * 다른 threshold와 **부등호 방향이 반대**다. 나머지는 값이 클수록 통과지만
+     * 이 값은 거리이므로 작을수록 통과다. 값을 올리면 다른 사람도 통과하기 쉬워진다.
+     *
+     * 기본값은 wrapper의 얼굴 대 얼굴 1:1 인증 기준(`ALCFaceAuth.FACE_MATCHING_THRESHOLD`)이다.
+     * 신분증 사진처럼 화질이 다른 입력을 비교한다면 wrapper는 더 엄격한 값을 쓴다
+     * (`ALCIDAuth.FACE_MATCHING_DISTANCE` = 0.26).
+     */
+    val faceMatchThreshold: Float = 0.3338f,
 )
 
 /**
@@ -267,6 +279,7 @@ object SdkConfigValidator {
         validateProbability("policy.antispoofingFaceQualityThreshold", config.policy.antispoofingFaceQualityThreshold)
         validateProbability("policy.faceMaskThreshold", config.policy.faceMaskThreshold)
         validateProbability("policy.landmarkThreshold", config.policy.landmarkThreshold)
+        validateProbability("policy.faceMatchThreshold", config.policy.faceMatchThreshold)
         val faceQuality = config.policy.faceQualityThreshold
         if (!faceQuality.isFinite() || faceQuality !in 0f..100f) {
             add(ConfigViolation("policy.faceQualityThreshold", "0.0~100.0 범위여야 합니다."))
