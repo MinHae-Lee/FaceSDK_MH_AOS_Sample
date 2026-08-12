@@ -14,7 +14,9 @@ import com.alchera.facesdk.device.core.EngineState
 import com.alchera.facesdk.device.core.FaceBox
 import com.alchera.facesdk.device.core.FaceCropSpec
 import com.alchera.facesdk.device.core.FaceEngine
+import com.alchera.facesdk.device.core.FaceFeature
 import com.alchera.facesdk.device.core.FaceFrame
+import com.alchera.facesdk.device.core.FaceMatch
 import com.alchera.facesdk.device.core.SdkConfig
 import com.alchera.facesdk.device.core.SingleImageReport
 import kotlinx.coroutines.sync.Mutex
@@ -59,6 +61,9 @@ class FaceEngineOwner(
     ): EngineResult<CapturedBundle> = engine.finalizeRetainedFrames(crop)
 
     suspend fun discardRetainedFrames() = engine.discardRetainedFrames()
+
+    suspend fun compareFeatures(reference: FaceFeature, captured: FaceFeature): EngineResult<FaceMatch> =
+        engine.compareFeatures(reference, captured)
 
     suspend fun resetTrackState(): EngineResult<Unit> = engine.resetTrackState()
 

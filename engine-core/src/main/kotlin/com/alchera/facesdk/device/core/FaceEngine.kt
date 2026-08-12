@@ -106,6 +106,22 @@ interface FaceEngine {
     ): EngineResult<SingleImageReport>
 
     /**
+     * 두 얼굴이 같은 사람인지 기기 안에서 판정한다. `FeatureExtension.ComputeDistance`.
+     *
+     * 특징 vector는 [detectFaceInSingleImage]와 [finalizeRetainedFrames]가 이미 뽑아 둔 것을 쓴다.
+     * 이 함수는 거리 계산만 하므로 model 추론이 없고 비용이 사실상 없다.
+     *
+     * server의 `/compare`와 달리 network가 필요 없지만, **다른 model을 쓰므로 두 결과의
+     * 수치를 직접 비교하면 안 된다**. 판정이 엇갈릴 수 있다.
+     *
+     * @return FEATURE extension이 꺼져 있으면 [EngineErrorCode.INVALID_CONFIG] 실패.
+     */
+    suspend fun compareFeatures(
+        reference: FaceFeature,
+        captured: FaceFeature,
+    ): EngineResult<FaceMatch>
+
+    /**
      * 새 입력 영상을 시작할 때 호출한다. `ResetTrackState`와 BGR liveness frame buffer를 함께 비운다.
      *
      * Guide(`ResetInputBGRLivenessChecker`): "기존 입력 영상과 다른 새로운 입력 영상이 들어올 시
@@ -298,12 +314,49 @@ data class LivenessCheck(
  * @property frames 조건을 통과한 원본 전체 화면. 보관한 순서 그대로다.
  * @property compareFace [frames]의 **마지막 장**을 잘라낸 것. `/compare`의 `image_b`.
  * @property liveness 보관한 frame을 순서대로 넣어 얻은 판정. ANTISPOOFING을 쓰지 않으면 null.
+ * @property feature [frames]의 **마지막 장**에서 뽑은 특징 vector. FEATURE를 쓰지 않으면 null.
+ *  [FaceEngine.compareFeatures]로 기준 사진과 비교한다.
  */
 data class CapturedBundle(
     val frames: List<FaceImage>,
     val compareFace: FaceImage?,
     val liveness: LivenessCheck?,
+    val feature: FaceFeature? = null,
 )
+
+/**
+ * `FeatureExtension.ExtractFeature`가 돌려준 얼굴 특징 vector.
+ *
+ * 값 자체는 사람이 읽을 수 없고 [FaceEngine.compareFeatures]에 넣는 용도로만 쓴다.
+ * 생체정보이므로 화면에 내보내거나 로그로 남기지 않는다.
+ */
+@JvmInline
+value class FaceFeature(val vector: FloatArray)
+
+/**
+ * 두 얼굴이 같은 사람인지에 대한 on-device 판정. `FeatureExtension.ComputeDistance` 결과다.
+ *
+ * server의 `/compare`가 주는 `similarity_confidence`와 **방향이 반대**다.
+ * [distance]는 0에 가까울수록 닮은 것이고, server의 similarity는 1에 가까울수록 닮은 것이다.
+ * 두 수치를 같은 칸에 나란히 놓으면 오해를 부르므로 화면에서 구분해 표시한다.
+ *
+ * @property distance 특징 vector 사이의 거리(0~1). 낮을수록 같은 사람이다.
+ * @property threshold 같은 사람으로 볼 최대 거리. [SdkConfig.faceMatchThreshold].
+ * @property confidence 같은 사람일 확률(0~1). [distance]를 다른 사람 분포와 비교해 환산한 값이다.
+ */
+data class FaceMatch(
+    val distance: Float,
+    val threshold: Float,
+    val confidence: Float,
+) {
+    val isMatch: Boolean get() = distance <= threshold
+
+    companion object {
+        /** [confidence]는 [distance]에서 유도되는 값이므로 따로 넘겨받지 않는다. */
+        fun of(distance: Float, threshold: Float): FaceMatch =
+            FaceMatch(distance, threshold, FaceMatchConfidence.of(distance))
+    }
+}
 
 /**
  * 추론 한 번을 SDK 호출 단위로 나눈 소요 시간(ms).
@@ -403,11 +456,16 @@ data class DetectionReport(
     val retainedFrames: Int = 0,
 )
 
-/** [detectFaceInSingleImage] 결과. */
+/**
+ * [detectFaceInSingleImage] 결과.
+ *
+ * @property feature 이 얼굴의 특징 vector. FEATURE extension을 쓰지 않으면 null.
+ */
 data class SingleImageReport(
     val face: DetectedFace,
     val croppedFace: FaceImage,
     val inferenceMs: Long,
+    val feature: FaceFeature? = null,
 )
 
 data class FaceImage(

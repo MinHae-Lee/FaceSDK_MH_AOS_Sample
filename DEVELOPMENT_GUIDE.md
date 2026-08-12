@@ -165,6 +165,28 @@ env JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
 드러나지 않습니다. `assembleRelease`가 `verifyReleaseJsonKeys`로 dex를 검사하지만, 실제 서버 응답을
 받아 값이 채워지는지는 signing한 release APK로 한 번 확인하세요.
 
+**얼굴 비교는 계측 test로 확인합니다.** 결과가 화면에 나오려면 카메라 앞에 사람이 있어야 해서
+수동 확인이 어렵습니다. `FaceCompareInstrumentedTest`가 app에 동봉된 warm-up 얼굴 image로
+`ExtractFeature`와 `ComputeDistance`를 직접 호출하므로, 장비를 연결하고 아래를 실행하면 됩니다.
+
+```bash
+./gradlew :app:connectedDebugAndroidTest
+```
+
+Gradle 실행기가 network를 막는 환경에서는 test APK를 직접 돌립니다.
+
+```bash
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w \
+  -e class com.alchera.facesdk.device.engine.FaceCompareInstrumentedTest \
+  com.alchera.facesdk.device.sample.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+이 test는 같은 얼굴끼리의 거리가 0인지만 봅니다. 다른 사람을 구분하는지는 얼굴 image 두 장이
+필요해 자동화하지 않았으므로, threshold를 조정할 때는 고객 데이터로 직접 확인하세요.
+
 ## 5-1. 검출이 안 될 때의 진단
 
 `adb logcat -s FaceSdkSample`로 frame pipeline 요약을 봅니다. 어떤 구간에서 막혔는지 구분하는
@@ -190,8 +212,8 @@ Commit/PR에는 변경 목적, 영향받는 lifecycle 단계, 검증한 ABI/API 
 
 ## 7. 현재 남은 우선 작업
 
-1. Client Mode의 on-device feature matching(`ComputeDistance`) 및 threshold 정책 구현
-2. 실제 Face Server를 상대로 한 응답 검증과 인증·retry·개인정보 처리 규격 확정
+1. 실제 Face Server를 상대로 한 응답 검증과 인증·retry·개인정보 처리 규격 확정
+2. Client Mode `faceMatchThreshold`(0.3338)를 고객 데이터로 검증. 현재 값은 wrapper의 얼굴 대 얼굴 기본값을 그대로 쓴 것이라 오인식/오거부 비율을 실제 모집단으로 확인하지 못했습니다
 3. ARM32/ARM64 IoT 장비의 cold/warm 성능 측정
 4. Camera HAL별 rotation, mirror, YUV stride 검증. 자동 보정이 실패하는 장비가 있는지, `Nv21PlaneCopy`의 벌크 경로가 특이한 stride에서도 맞는지 실장비로 확인
 5. 장시간 반복 실행의 native memory 및 thermal 검증

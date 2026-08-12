@@ -6,6 +6,7 @@ import com.alchera.facesdk.device.core.EngineError
 import com.alchera.facesdk.device.core.EngineInfo
 import com.alchera.facesdk.device.core.EngineProgress
 import com.alchera.facesdk.device.core.EngineState
+import com.alchera.facesdk.device.core.FaceMatch
 import com.alchera.facesdk.device.core.FaceResultCode
 import com.alchera.facesdk.device.core.FaceSdkLimits
 import com.alchera.facesdk.device.core.FrameOrientation
@@ -100,6 +101,13 @@ data class DeviceSampleUiState(
      */
     val lastLiveness: ThresholdCheck? = null,
     /**
+     * 기준 사진과 촬영 얼굴의 on-device 비교 결과. 수집이 끝난 뒤 한 번 계산한다.
+     *
+     * 기준 사진이 없거나 FEATURE extension이 꺼져 있으면 null이며, 이는 실패가 아니라
+     * "비교하지 않음"이다. Server Mode에서는 서버도 따로 비교하므로 두 결과가 함께 표시된다.
+     */
+    val faceMatch: FaceMatch? = null,
+    /**
      * 화면 preview와 SDK 입력이 공유하는 단일 회전 모델.
      *
      * CameraX가 알려주는 `ImageProxy.imageInfo.rotationDegrees`는 sensor 장착 각도와 display 회전으로
@@ -127,13 +135,17 @@ data class DeviceSampleUiState(
         get() = resultCode == FaceResultCode.OK && capturedFrameCount > 0
 
     /**
-     * Client Mode 최종 판정.
+     * Client Mode 최종 판정. 살아 있는 사람인지(liveness)와 기준 사진과 같은 사람인지(match)를 모두 본다.
      *
-     * 촬영이 끝나 [isFinalizingCapture]가 내려가고, liveness가 기준을 넘었을 때만 성공이다.
-     * ANTISPOOFING을 쓰지 않으면 [lastLiveness]가 null이므로 liveness 조건은 없는 것으로 본다.
+     * 촬영이 끝나 [isFinalizingCapture]가 내려간 뒤에만 성공일 수 있다.
+     * 쓰지 않는 검사는 조건에서 빠진다. ANTISPOOFING을 끄면 [lastLiveness]가,
+     * FEATURE를 끄거나 기준 사진이 없으면 [faceMatch]가 null이 되고 그 검사는 없는 것으로 본다.
      */
     val isClientAuthenticated: Boolean
-        get() = capturedFrameCount > 0 && !isFinalizingCapture && lastLiveness?.isValid != false
+        get() = capturedFrameCount > 0 &&
+            !isFinalizingCapture &&
+            lastLiveness?.isValid != false &&
+            faceMatch?.isMatch != false
 
     /**
      * 앨범에 저장될 이미지 수. [capturedFrameTarget]이 기본값 4일 때 6장이다.
