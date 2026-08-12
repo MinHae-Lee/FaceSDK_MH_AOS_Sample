@@ -11,19 +11,42 @@ class SdkConfigValidatorTest {
     }
 
     @Test
-    fun `detection feature is mandatory`() {
-        val violations = SdkConfigValidator.validate(SdkConfig(enabledFeatures = emptySet()))
+    fun `attribute extension is mandatory`() {
+        val violations = SdkConfigValidator.validate(SdkConfig(enabledExtensions = emptySet()))
 
-        assertEquals("enabledFeatures", violations.single().field)
+        assertEquals("enabledExtensions", violations.single().field)
     }
 
     @Test
-    fun `max face size must not be smaller than min`() {
+    fun `max detectable size must not be smaller than min`() {
         val config = SdkConfig(
-            detection = DetectionConfig(minFaceSizePx = 40f, maxFaceSizePx = 20f),
+            detection = DetectionConfig(minDetectableSize = 40f, maxDetectableSize = 20f),
         )
 
-        assertTrue(SdkConfigValidator.validate(config).any { it.field == "detection.maxFaceSizePx" })
+        assertTrue(SdkConfigValidator.validate(config).any { it.field == "detection.maxDetectableSize" })
+    }
+
+    /** Guide: "-1.0을 지정하면 제한 없이 검출된다." */
+    @Test
+    fun `unlimited max detectable size is allowed`() {
+        val config = SdkConfig(
+            detection = DetectionConfig(
+                minDetectableSize = 40f,
+                maxDetectableSize = DetectionConfig.UNLIMITED_DETECTABLE_SIZE,
+            ),
+        )
+
+        assertTrue(SdkConfigValidator.validate(config).isEmpty())
+    }
+
+    /** `faceQualityThreshold`만 0~100 범위다(`EstimateFaceQuality`가 0~100을 반환). */
+    @Test
+    fun `face quality threshold uses 0 to 100 range`() {
+        assertTrue(SdkConfigValidator.validate(SdkConfig(policy = PolicyConfig(faceQualityThreshold = 80f))).isEmpty())
+        assertTrue(
+            SdkConfigValidator.validate(SdkConfig(policy = PolicyConfig(faceQualityThreshold = 120f)))
+                .any { it.field == "policy.faceQualityThreshold" },
+        )
     }
 
     @Test
@@ -31,6 +54,19 @@ class SdkConfigValidatorTest {
         val config = SdkConfig(policy = PolicyConfig(livenessThreshold = 1.1f))
 
         assertTrue(SdkConfigValidator.validate(config).any { it.field == "policy.livenessThreshold" })
+    }
+
+    /** `ALCFaceValidationConfig`의 ENTERANCE preset처럼 검사 항목을 0으로 꺼도 유효한 설정이다. */
+    @Test
+    fun `zero rule disables the check instead of failing validation`() {
+        val config = SdkConfig(
+            policy = PolicyConfig(
+                validationProfile = ValidationProfile.CUSTOM,
+                customValidationRules = ENTRANCE_VALIDATION_RULES,
+            ),
+        )
+
+        assertTrue(SdkConfigValidator.validate(config).isEmpty())
     }
 
     @Test

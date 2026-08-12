@@ -101,6 +101,14 @@ tasks.named("preBuild") {
     dependsOn(validateFaceSdkDistribution)
 }
 
+// ModelManifestTest가 assets를 직접 읽으므로, model package나 manifest만 바뀌어도 test를 다시 돌려야 한다.
+// 선언하지 않으면 Gradle이 test task를 UP-TO-DATE로 건너뛰어 등재 누락을 놓친다.
+tasks.withType<Test>().configureEach {
+    inputs.dir(layout.projectDirectory.dir("src/main/assets"))
+        .withPropertyName("modelAssets")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 dependencies {
     implementation(project(":engine-core"))
     implementation(files(faceSdkJar))
@@ -119,6 +127,13 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
+    // Server Mode의 Face Server 연동. OkHttp 4.x는 minSdk 21을 지원한다.
+    val retrofitVersion = "2.11.0"
+    implementation("com.squareup.retrofit2:retrofit:$retrofitVersion")
+    implementation("com.squareup.retrofit2:converter-gson:$retrofitVersion")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
+
     // CameraX 1.5 camera-view transitively raises minSdk to 23. Keep 1.4.x so
     // the device sample remains usable on API 21/22 hardware.
     val cameraXVersion = "1.4.2"
@@ -129,6 +144,7 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
