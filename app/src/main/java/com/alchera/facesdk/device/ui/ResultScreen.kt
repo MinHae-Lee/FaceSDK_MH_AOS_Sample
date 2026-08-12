@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.alchera.facesdk.device.core.FaceResultCode
 import com.alchera.facesdk.device.core.FaceSdkLimits
+import com.alchera.facesdk.device.server.FaceServerContract
 import com.alchera.facesdk.device.server.ServerError
 import java.util.Locale
 
@@ -106,6 +107,9 @@ internal fun ResultScreen(state: DeviceSampleUiState, viewModel: DeviceSampleVie
  *
  * 다른 수치와 달리 **작을수록 통과**이므로 부등호를 그대로 보여 준다. 거리만으로는 감이 오지 않아
  * 환산한 확률을 함께 적는다. 비교하지 않은 경우에는 그 이유까지 적어야 사용자가 다음 행동을 안다.
+ *
+ * Server Mode는 여기서 비교하지 않는다. 그 사실만 적으면 비교 자체가 없는 것처럼 읽히므로,
+ * 누가 비교하는지와 어디를 봐야 하는지까지 적는다.
  */
 private fun faceMatchText(state: DeviceSampleUiState): String {
     val match = state.faceMatch
@@ -118,7 +122,8 @@ private fun faceMatchText(state: DeviceSampleUiState): String {
             match.confidence * 100,
             if (match.isMatch) "PASS" else "FAIL",
         )
-        state.referenceFaceJpeg == null -> "N/A · 기준 사진이F 없습니다"
+        state.mode == SampleMode.SERVER -> "N/A · Face Server의 /compare가 판정합니다. 아래 similarity를 보세요"
+        state.referenceFaceJpeg == null -> "N/A · 기준 사진이 없습니다"
         else -> "N/A · FEATURE extension이 꺼져 있습니다"
     }
 }
@@ -136,7 +141,10 @@ private fun ServerResultSection(state: DeviceSampleUiState, viewModel: DeviceSam
             !server.hasResponse -> Text("아직 서버에 요청하지 않았습니다.", style = MaterialTheme.typography.bodySmall)
         }
 
+        // 응답 field 이름을 그대로 쓰되 어느 endpoint에서 온 값인지 묶어 준다.
+        // 이름만 나열하면 similarity와 liveness confidence를 같은 값으로 읽기 쉽다.
         server.compare?.let { compare ->
+            EndpointLabel("POST /${FaceServerContract.COMPARE_PATH} · 동일인 판정")
             MetricRow("match_result", "${compare.matchResult.name}(${compare.matchResult.code})")
             MetricRow(
                 "similarity",
@@ -146,6 +154,7 @@ private fun ServerResultSection(state: DeviceSampleUiState, viewModel: DeviceSam
         server.compareError?.let { ServerErrorRow("compare", it) }
 
         server.liveness?.let { liveness ->
+            EndpointLabel("POST /${FaceServerContract.LIVENESS_MULTIFRAME_PATH} · 위조 판정")
             MetricRow("is_live", if (liveness.isLive) "TRUE" else "FALSE")
             MetricRow(
                 "confidence",
@@ -227,6 +236,16 @@ private fun SaveCapturedFramesSection(state: DeviceSampleUiState, viewModel: Dev
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** 이어지는 [MetricRow]들이 어느 API 응답에서 나온 값인지 알려 주는 머리글. */
+@Composable
+private fun EndpointLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
