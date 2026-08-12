@@ -289,21 +289,53 @@ CLI 설치도 가능합니다.
 ./gradlew :app:installDebug
 ```
 
-## APK 용량
+## 용량
 
-동일 장비용 APK끼리 비교해야 합니다. 2026-08-10 로컬 산출물 기준은 다음과 같습니다.
+2026-08-12 로컬 산출물과 실장비(UBio-X Face Premium, Android 11 / API 30, arm64-v8a) 실측입니다.
+model package를 40개 전량으로 바로잡은 뒤의 값이므로, 그 이전 문서의 수치와는 비교하지 마세요.
 
-| 산출물 | ABI | 크기 |
+### release APK 구성
+
+| 항목 | 크기 | 비중 |
 |---|---:|---:|
-| 기존 Sample debug | ARM64 | 약 21MB |
-| 새 Sample debug | ARM64 | 약 25MB |
-| 새 Sample debug | ARM32 | 약 24MB |
-| 새 Sample release (R8/resource shrink) | ARM64 | 약 14MB |
-| 새 Sample release (R8/resource shrink) | ARM32 | 약 13MB |
+| `assets/bin` (model 40개 + license) | 45.7MB | 70% |
+| `lib/*.so` (FaceSDK native) | 15.9MB | 24% |
+| `classes.dex` (이 sample의 code 전체) | 3.2MB | 5% |
+| 그 외 resource | 0.6MB | 1% |
+| **arm64 release APK (압축 후)** | **52.8MB** | |
 
-기존의 약 37MB universal debug APK는 ARM32/ARM64 native library를 모두 포함하고 R8이 적용되지 않은 개발 산출물이었습니다. APK 내부의 큰 비중은 FaceSDK native library와 model/license입니다. 비교 가능한 ARM64 debug의 약 4MB 차이는 Compose, CameraX 및 새 진단/runtime code가 함께 포함된 차이이므로 Compose만의 증가분으로 단정할 수 없습니다. 현재는 universal APK 생성을 끄고 ABI split을 적용했으며, 사용하지 않는 Compose icon/tooling dependency도 제거했습니다.
+**APK의 94%가 고객사에서 제공하는 SDK binary와 model입니다.** 이 sample의 code를 어떻게 줄여도
+전체 용량은 거의 움직이지 않습니다. R8과 resource shrink, ABI split은 이미 적용되어 있어
+`classes.dex` 3.2MB에서 더 짜낼 여지는 크지 않습니다.
 
-고객사 배포 용량 평가는 debug APK가 아니라 signing된 ABI별 release APK 또는 App Bundle의 device-specific download size로 수행해야 합니다.
+### 실제로 부담이 되는 곳은 설치 후 용량
+
+같은 파일이 단말에 두 번씩 존재합니다.
+
+| 위치 | 크기 | 이유 |
+|---|---:|---|
+| `base.apk` | 52.8MB | 설치된 APK 자체 |
+| `.../lib/arm64` | 16MB | `useLegacyPackaging = true`라서 설치 시 `.so`를 APK 밖으로 풀어 둔다 |
+| `files/facesdk/models` | 53MB | `Initialize(String)`이 file path만 받으므로 `ModelStore`가 assets에서 복사한다 |
+| **합계** | **약 122MB** | APK 크기의 약 2.3배 |
+
+### 줄일 수 있는 것과 그 대가
+
+**`.so` 중복 16MB.** `useLegacyPackaging = false`로 두면 OS가 APK 안의 `.so`를 그대로
+mmap하므로 사본이 생기지 않고 설치도 빨라집니다. 다만 이 설정은 API 23부터만 동작하므로
+`minSdk`를 21에서 23으로 올려야 합니다. 지금 `minSdk 21`과 CameraX 1.4.x는 API 21/22 장비를
+지원하려고 의도적으로 고른 값입니다. 실제 타깃이 API 23 미만을 포함하지 않는다면(확인된
+장비는 API 30입니다) 이 16MB는 한 줄로 회수할 수 있습니다. 바꾼 뒤에는 native library가
+`System.loadLibrary`로만 열리는지 실장비에서 반드시 확인해야 합니다. dlopen으로 경로를 직접
+여는 SDK는 추출본이 없으면 실패합니다.
+
+**model 중복 53MB.** SDK가 file path만 받으므로 복사 자체는 없앨 수 없습니다. 없애려면 model을
+APK에 넣지 않고 provisioning 단계에서 단말에 직접 넣는 방식으로 바꿔야 합니다. kiosk처럼
+설치 이미지를 직접 만드는 환경이라면 APK와 설치 용량을 동시에 45MB씩 줄일 수 있지만,
+"APK 하나만 설치하면 동작한다"는 지금의 편의는 사라집니다.
+
+용량 평가는 debug APK가 아니라 signing된 ABI별 release APK로 하고, 위 표처럼 설치 후
+`files/` 사용량까지 합쳐서 봐야 합니다.
 
 ## 고객사 lifecycle
 
