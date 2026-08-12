@@ -15,8 +15,10 @@ import com.alchera.facesdk.device.core.EngineState
 import com.alchera.facesdk.device.core.FaceBox
 import com.alchera.facesdk.device.core.FaceCropSpec
 import com.alchera.facesdk.device.core.FaceEngine
+import com.alchera.facesdk.device.core.FaceFeature
 import com.alchera.facesdk.device.core.FaceFrame
 import com.alchera.facesdk.device.core.FaceImage
+import com.alchera.facesdk.device.core.FaceMatch
 import com.alchera.facesdk.device.core.FaceResultCode
 import com.alchera.facesdk.device.core.FaceResultEvaluator
 import com.alchera.facesdk.device.core.FaceSdkLimits
@@ -33,6 +35,7 @@ import com.alchera.facesdk.device.core.ThresholdCheck
 import com.alchera.facesdk.device.core.WarmupMode
 import com.alchera.facesdk.device.core.effectiveValidationRules
 import com.alchera.facesdk.device.diagnostics.logInfo
+import com.alchera.facesdk.device.diagnostics.logWarn
 import com.alchera.facesdk.device.model.ModelStore
 import com.alchera.facesdk.device.model.PreparedModel
 import com.alcherainc.facesdk.AntispoofingExtension
@@ -556,7 +559,10 @@ class AndroidFaceEngine(
             } finally {
                 source.recycle()
             }
-            EngineResult.Success(SingleImageReport(face, croppedFace, elapsedMs(started)))
+            // crop한 JPEG이 아니라 원본 InputImage에서 뽑는다. SDK가 face box 기준으로 정렬해
+            // 추출하므로 이미 잘라 낸 작은 이미지를 다시 넣으면 정확도가 떨어진다.
+            val feature = extractFeature(input, nativeFace)
+            EngineResult.Success(SingleImageReport(face, croppedFace, elapsedMs(started), feature))
         } catch (error: Throwable) {
             failure(
                 EngineErrorCode.INFERENCE_FAILED,
@@ -628,7 +634,11 @@ class AndroidFaceEngine(
                     bitmap.recycle()
                 }
             }
-            EngineResult.Success(CapturedBundle(frames, compareFace, liveness))
+            // 기준 사진과 비교할 특징은 마지막 장에서만 뽑는다. 보관한 frame은 모두 같은 사람이고,
+            // 추출은 model 추론이라 장수만큼 비용이 붙는다.
+            val lastRetained = retainedFrames.last()
+            val feature = extractFeature(lastRetained.input, lastRetained.face)
+            EngineResult.Success(CapturedBundle(frames, compareFace, liveness, feature))
         } catch (error: Throwable) {
             failure(
                 EngineErrorCode.INFERENCE_FAILED,
@@ -938,6 +948,67 @@ class AndroidFaceEngine(
         return EngineResult.Success(
             ThresholdCheck.atLeast(result.quality, config.policy.faceQualityThreshold),
         )
+    }
+
+    /**
+     * `FeatureExtension.ExtractFeature`. FEATURE extension이 꺼져 있으면 null을 돌려준다.
+     *
+     * 얼굴 비교는 이 sample의 부가 기능이라, 추출이 실패해도 촬영 자체를 실패로 만들지 않는다.
+     * 비교 결과가 없다는 사실은 [FaceMatch]가 null인 것으로 화면에 드러난다.
+     */
+    private fun extractFeature(input: InputImage, face: NativeFace): FaceFeature? {
+        val extension = extensionFor(SdkExtension.FEATURE, featureExtension) ?: return null
+        val result = extension.ExtractFeature(input, face)
+        if (result == null || result.last_error != NativeError.NoError) {
+            logWarn("FeatureExtension.ExtractFeature에 실패했습니다. error=${result?.last_error}")
+            return null
+        }
+        val vector = result.feature_vector
+        if (vector == null || vector.isEmpty()) {
+            logWarn("ExtractFeature가 빈 feature_vector를 반환했습니다.")
+            return null
+        }
+        return FaceFeature(vector)
+    }
+
+    override suspend fun compareFeatures(
+        reference: FaceFeature,
+        captured: FaceFeature,
+    ): EngineResult<FaceMatch> = operationMutex.withLock {
+        requireReadySdk() ?: return@withLock notReady(EngineStage.INFERENCE, state)
+        val config = activeConfig
+            ?: return@withLock failure(
+                EngineErrorCode.INVALID_STATE,
+                EngineStage.INFERENCE,
+                "READY 상태지만 Config snapshot이 없습니다.",
+            )
+        val extension = extensionFor(SdkExtension.FEATURE, featureExtension)
+            ?: return@withLock failure(
+                EngineErrorCode.INVALID_CONFIG,
+                EngineStage.INFERENCE,
+                "FEATURE extension이 꺼져 있어 얼굴을 비교할 수 없습니다.",
+                recoveryHint = "설정에서 FEATURE extension을 켜고 다시 촬영하세요.",
+            )
+
+        try {
+            val result = extension.ComputeDistance(reference.vector, captured.vector)
+            if (result == null || result.last_error != NativeError.NoError) {
+                return@withLock nativeFailure(
+                    EngineErrorCode.INFERENCE_FAILED,
+                    EngineStage.INFERENCE,
+                    "FeatureExtension.ComputeDistance에 실패했습니다.",
+                    result?.last_error,
+                )
+            }
+            EngineResult.Success(FaceMatch.of(result.distance, config.policy.faceMatchThreshold))
+        } catch (error: Throwable) {
+            failure(
+                EngineErrorCode.INFERENCE_FAILED,
+                EngineStage.INFERENCE,
+                error.message ?: "얼굴 비교 중 알 수 없는 오류가 발생했습니다.",
+                cause = error,
+            )
+        }
     }
 
     private fun estimateAntispoofingFaceQuality(

@@ -166,6 +166,21 @@ internal fun SettingsScreen(state: DeviceSampleUiState, viewModel: DeviceSampleV
                     editable,
                     viewModel::setLandmarkThreshold,
                 )
+                ConfigSlider(
+                    "faceMatchThreshold (거리)",
+                    "%.4f".format(Locale.US, state.configDraft.policy.faceMatchThreshold),
+                    state.configDraft.policy.faceMatchThreshold,
+                    0f..1f,
+                    99,
+                    editable && SdkExtension.FEATURE in state.configDraft.enabledExtensions,
+                    viewModel::setFaceMatchThreshold,
+                )
+                Text(
+                    "faceMatchThreshold만 부등호 방향이 반대입니다. 특징 거리는 작을수록 같은 사람이므로, " +
+                        "값을 올리면 다른 사람도 통과하기 쉬워집니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(
                     "threshold는 모델 버전에 종속적입니다. 촬영 화면 하단에 실측값과 이 기준값이 함께 표시되므로, " +
                         "특정 항목만 계속 FAIL이면 그 값을 보고 조정하세요.",

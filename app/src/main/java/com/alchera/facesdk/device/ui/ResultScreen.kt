@@ -88,6 +88,7 @@ internal fun ResultScreen(state: DeviceSampleUiState, viewModel: DeviceSampleVie
                         "판정에는 ${FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES}장이 필요합니다"
                 },
             )
+            MetricRow("Face match", faceMatchText(state))
         }
         if (state.mode == SampleMode.SERVER) ServerResultSection(state, viewModel)
         SaveCapturedFramesSection(state, viewModel)
@@ -97,6 +98,28 @@ internal fun ResultScreen(state: DeviceSampleUiState, viewModel: DeviceSampleVie
         OutlinedButton(onClick = viewModel::goToStart, modifier = Modifier.fillMaxWidth()) {
             Text("처음으로")
         }
+    }
+}
+
+/**
+ * `ComputeDistance` 결과를 한 줄로 적는다.
+ *
+ * 다른 수치와 달리 **작을수록 통과**이므로 부등호를 그대로 보여 준다. 거리만으로는 감이 오지 않아
+ * 환산한 확률을 함께 적는다. 비교하지 않은 경우에는 그 이유까지 적어야 사용자가 다음 행동을 안다.
+ */
+private fun faceMatchText(state: DeviceSampleUiState): String {
+    val match = state.faceMatch
+    return when {
+        state.isFinalizingCapture -> "판정 중…"
+        match != null -> "%.4f ≤ %.4f · %.2f%% · %s".format(
+            Locale.US,
+            match.distance,
+            match.threshold,
+            match.confidence * 100,
+            if (match.isMatch) "동일인" else "다른 사람",
+        )
+        state.referenceFaceJpeg == null -> "N/A · 기준 사진이 없습니다"
+        else -> "N/A · FEATURE extension이 꺼져 있습니다"
     }
 }
 

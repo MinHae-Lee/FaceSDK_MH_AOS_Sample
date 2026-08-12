@@ -8,6 +8,8 @@ import com.alchera.facesdk.device.core.EngineObserver
 import com.alchera.facesdk.device.core.EngineResult
 import com.alchera.facesdk.device.core.EngineState
 import com.alchera.facesdk.device.core.FaceCropSpec
+import com.alchera.facesdk.device.core.FaceFeature
+import com.alchera.facesdk.device.core.FaceMatch
 import com.alchera.facesdk.device.core.FaceFrame
 import com.alchera.facesdk.device.core.FaceResultCode
 import com.alchera.facesdk.device.core.FaceResultEvaluator
@@ -69,6 +71,14 @@ class DeviceSampleViewModel(
     private val captureLock = Any()
     private val capturedFrames = mutableListOf<ByteArray>()
     private var capturedFaceJpeg: ByteArray? = null
+
+    /**
+     * 기준 사진에서 뽑아 둔 특징 vector. 촬영이 끝나면 촬영 얼굴과 비교한다.
+     *
+     * 생체정보이므로 화면 상태에 싣지 않는다. 화면에는 비교 결과인
+     * [DeviceSampleUiState.faceMatch]만 나간다.
+     */
+    private var referenceFeature: FaceFeature? = null
     private val fileNameTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
     /** API 28 이하에서 앨범 저장 전에 요청해야 하는 권한. 그 이상에서는 null. */
@@ -91,6 +101,7 @@ class DeviceSampleViewModel(
 
     fun goToStart() {
         clearCapture()
+        referenceFeature = null
         _uiState.update {
             it.copy(
                 step = SampleStep.START,
@@ -122,27 +133,36 @@ class DeviceSampleViewModel(
         if (!_uiState.value.isReferenceProcessing) return
         viewModelScope.launch(Dispatchers.IO) {
             when (val result = owner.detectFaceInSingleImage(jpeg, FaceCropSpec.REFERENCE)) {
-                is EngineResult.Success -> _uiState.update {
-                    it.copy(
-                        referenceUri = uri,
-                        referenceFaceJpeg = result.value.croppedFace.jpeg,
-                        isReferenceProcessing = false,
-                        error = null,
-                    )
+                is EngineResult.Success -> {
+                    referenceFeature = result.value.feature
+                    _uiState.update {
+                        it.copy(
+                            referenceUri = uri,
+                            referenceFaceJpeg = result.value.croppedFace.jpeg,
+                            isReferenceProcessing = false,
+                            error = null,
+                        )
+                    }
                 }
-                is EngineResult.Failure -> _uiState.update {
-                    it.copy(isReferenceProcessing = false, referenceFaceJpeg = null, error = result.error)
+                is EngineResult.Failure -> {
+                    referenceFeature = null
+                    _uiState.update {
+                        it.copy(isReferenceProcessing = false, referenceFaceJpeg = null, error = result.error)
+                    }
                 }
             }
         }
     }
 
-    fun referenceImageError(error: Throwable) = _uiState.update {
-        it.copy(
-            isReferenceProcessing = false,
-            referenceFaceJpeg = null,
-            referenceError = error.message ?: error.javaClass.simpleName,
-        )
+    fun referenceImageError(error: Throwable) {
+        referenceFeature = null
+        _uiState.update {
+            it.copy(
+                isReferenceProcessing = false,
+                referenceFaceJpeg = null,
+                referenceError = error.message ?: error.javaClass.simpleName,
+            )
+        }
     }
 
     fun continueToMode() {
@@ -230,6 +250,10 @@ class DeviceSampleViewModel(
 
     fun setLandmarkThreshold(value: Float) = updateDraft {
         it.copy(policy = it.policy.copy(landmarkThreshold = value))
+    }
+
+    fun setFaceMatchThreshold(value: Float) = updateDraft {
+        it.copy(policy = it.policy.copy(faceMatchThreshold = value))
     }
 
     /** 모든 threshold와 validation preset을 `PolicyConfig` 기본값으로 되돌린다. */
@@ -452,15 +476,18 @@ class DeviceSampleViewModel(
                         capturedFrames += bundle.frames.map { it.jpeg }
                         capturedFaceJpeg = bundle.compareFace?.jpeg
                     }
+                    val match = compareWithReference(bundle.feature)
                     logInfo(
                         "촬영 확정 frames=${bundle.frames.size}" +
-                            " liveness=${bundle.liveness?.check?.confidence ?: "-"}",
+                            " liveness=${bundle.liveness?.check?.confidence ?: "-"}" +
+                            " distance=${match?.distance ?: "-"}",
                     )
                     _uiState.update {
                         it.copy(
                             isFinalizingCapture = false,
                             capturedFrameCount = bundle.frames.size,
                             lastLiveness = bundle.liveness?.check ?: it.lastLiveness,
+                            faceMatch = match,
                             error = null,
                         )
                     }
@@ -471,6 +498,24 @@ class DeviceSampleViewModel(
                 }
             }
             if (_uiState.value.mode == SampleMode.SERVER) runServerVerification()
+        }
+    }
+
+    /**
+     * 기준 사진과 촬영 얼굴이 같은 사람인지 기기 안에서 판정한다.
+     *
+     * 기준 사진이 없거나 FEATURE extension이 꺼져 있으면 비교할 것이 없으므로 null이다.
+     * 이 경우는 실패가 아니라 "판정하지 않음"이며, 그대로 화면에 알린다.
+     */
+    private suspend fun compareWithReference(captured: FaceFeature?): FaceMatch? {
+        val reference = referenceFeature ?: return null
+        if (captured == null) return null
+        return when (val result = owner.compareFeatures(reference, captured)) {
+            is EngineResult.Success -> result.value
+            is EngineResult.Failure -> {
+                logWarn("얼굴 비교 실패 [${result.error.code}] ${result.error.message}", result.error.cause)
+                null
+            }
         }
     }
 
@@ -536,6 +581,7 @@ class DeviceSampleViewModel(
         }
         state.report?.mask?.let { add("mask=%.4f".format(Locale.US, it.confidence)) }
         state.report?.liveness?.check?.let { add("liveness=%.4f".format(Locale.US, it.confidence)) }
+        state.faceMatch?.let { add("distance=%.4f".format(Locale.US, it.distance)) }
         state.server.compare?.let { add("similarity=%.6f".format(Locale.US, it.similarityConfidence)) }
         state.server.liveness?.let { add("serverLiveness=%.6f".format(Locale.US, it.confidence)) }
     }.joinToString(" ")
@@ -615,6 +661,7 @@ class DeviceSampleViewModel(
                 resultCode = null,
                 cameraError = null,
                 lastLiveness = null,
+                faceMatch = null,
                 server = ServerVerification(),
                 capturedFrameCount = 0,
                 capturedSave = CaptureSaveState(),
