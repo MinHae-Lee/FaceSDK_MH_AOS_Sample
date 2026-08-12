@@ -78,6 +78,13 @@ data class DeviceSampleUiState(
     val mode: SampleMode? = null,
     val engineState: EngineState = EngineState.NEW,
     val isInitializing: Boolean = false,
+    /**
+     * SDK 준비가 끝나면 이동할 화면. 아직 요청이 없으면 null이다.
+     *
+     * app이 켜지면 화면 이동 없이 SDK를 미리 올리므로, [isInitializing]이 곧 "사용자가 기다리는 중"은
+     * 아니다. 준비 도중에 누른 버튼을 삼키지 않으려고 목적지를 적어 두고 끝나는 즉시 이동한다.
+     */
+    val pendingStep: SampleStep? = null,
     val configDraft: SdkConfig = SdkConfig(
         enabledExtensions = setOf(SdkExtension.ATTRIBUTE, SdkExtension.FEATURE, SdkExtension.ANTISPOOFING),
         detection = DetectionConfig(maxDetectableCount = 1, minDetectableSize = 24f),
@@ -133,6 +140,9 @@ data class DeviceSampleUiState(
 ) {
     val isCaptureReady: Boolean
         get() = resultCode == FaceResultCode.OK && capturedFrameCount > 0
+
+    /** 사용자가 이동을 요청해 놓고 SDK 준비를 기다리는 중. 이때만 화면에 대기 표시를 낸다. */
+    val isAwaitingEngine: Boolean get() = pendingStep != null
 
     /**
      * Client Mode 최종 판정. 살아 있는 사람인지(liveness)와 기준 사진과 같은 사람인지(match)를 모두 본다.
