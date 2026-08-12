@@ -9,7 +9,8 @@ package com.alchera.facesdk.device.core
  * | [FaceEngine] | FaceSDK Java API | `ALCFaceSDK` |
  * |---|---|---|
  * | [initialize] | `Initialize(String model_directory)` + 각 extension `Enable(boolean)` | `startSDK()` → `installModel()` |
- * | [detectFaceInSingleImage] | `DetectFaceInSingleImage(InputImage image)` | `ALCFaceDetection.detect(ImageProxy)` / `detect(byte[], Camera.Parameters)` |
+ * | [detectFaceInContinuousImage] | `DetectFaceInContinuousImage(InputImage image)` | `ALCFaceDetection.detect(ImageProxy)` |
+ * | [detectFaceInSingleImage] | `DetectFaceInSingleImage(InputImage image)` | `ALCFaceDetection.detect(byte[])` |
  * | [resetTrackState] | `ResetTrackState()` | (없음) |
  * | [deinitialize] | `Deinitialize()` | `deInitialize()` |
  *
@@ -19,8 +20,8 @@ package com.alchera.facesdk.device.core
  * 이 sample은 같은 순서를 [initialize] 안에서 수행하되, 진행 상황은 [EngineObserver]로,
  * 실패 사유는 [EngineResult]의 [EngineError]로 돌려준다.
  *
- * [captureFaceImage]는 SDK 함수가 아니라, 이미 검출이 끝난 frame을 서버 전송용 JPEG로 인코딩하는
- * sample 전용 helper다.
+ * [finalizeRetainedFrames]는 SDK 함수 하나에 대응하지 않는다. 촬영이 끝난 뒤 liveness 판정과
+ * 서버 전송용 JPEG 인코딩을 한 번에 처리하는 sample 전용 단계다.
  */
 interface FaceEngine {
     val state: EngineState
@@ -31,18 +32,59 @@ interface FaceEngine {
     ): EngineResult<EngineInfo>
 
     /**
-     * camera frame 한 장을 `DetectFaceInSingleImage`로 검출한다.
+     * camera frame 한 장을 `DetectFaceInContinuousImage`로 검출한다.
      *
-     * Guide는 연속 영상에 `DetectFaceInContinuousImage`를 권하지만, 이 sample은 참고 구현인
-     * `ALCFaceDetection.detect(ImageProxy)`와 동일하게 매 frame `DetectFaceInSingleImage`를 호출한다.
-     * 이 sample이 사용하는 model package에서 추적 경로가 동작하지 않기 때문이며, 추적을 쓰지 않아도
-     * 판정에 필요한 box/pose/landmark는 모두 얻을 수 있다.
+     * 연속 영상에서는 SDK가 추적을 쓰므로 매 frame 전체 검출을 도는 `DetectFaceInSingleImage`보다 싸다.
+     * 새 얼굴을 찾는 간격은 `SetDetectingInterval(n)`으로 정한다.
      *
-     * Guide: "추적이 작동할 수 없는 환경이므로 얼굴 ID는 -1로 할당된다."
-     * 따라서 [DetectedFace.id]로 얼굴이 바뀌었는지 구분할 수 없고, liveness frame buffer는
-     * 얼굴이 검출되지 않은 frame을 기준으로 비운다.
+     * 한때 이 경로가 `CanNotReadModel`로 실패해 single로 우회했는데, 원인은 model manifest에
+     * 40개 중 19개만 등재해 추적 model이 설치되지 않은 것이었다. manifest를 전체로 바로잡아 해결됐다.
+     *
+     * 추적이 동작하므로 [DetectedFace.id]가 실제 값을 가진다. ID가 바뀌면 다른 사람이므로
+     * liveness frame buffer를 비운다. 얼굴이 사라진 frame도 같은 경계로 본다.
      */
-    suspend fun detectFaceInSingleImage(frame: FaceFrame): EngineResult<DetectionReport>
+    /**
+     * @param retainLimit 모든 검사를 통과한 frame을 engine 안에 몇 장까지 보관할지. `0`이면 보관하지 않는다.
+     *  보관한 frame은 [finalizeRetainedFrames]가 쓴다. 촬영 화면이 아닐 때는 `0`을 넘긴다.
+     */
+    suspend fun detectFaceInContinuousImage(
+        frame: FaceFrame,
+        retainLimit: Int = 0,
+    ): EngineResult<DetectionReport>
+
+    /**
+     * 보관한 frame으로 liveness를 판정하고 전송·저장용 JPEG를 만든다. 촬영이 끝난 뒤 한 번 호출한다.
+     *
+     * 이 두 작업을 촬영 루프 안에서 하면 frame마다 400ms(liveness)와 200ms 안팎(인코딩)이 붙어
+     * "수집중" 구간이 그만큼 길어진다. 참고 구현인 Lite sample도 촬영 루프에서는 검사만 하고
+     * liveness와 인코딩은 결과 화면에서 처리한다.
+     *
+     * 보관한 것은 원본 BGR과 native Face다. 그래서 NV21 재변환도, 재검출도 하지 않는다.
+     * 호출 후 보관본은 비운다.
+     */
+    suspend fun finalizeRetainedFrames(crop: FaceCropSpec = FaceCropSpec.SELFIE): EngineResult<CapturedBundle>
+
+    /**
+     * 보관본을 버린다. 조건을 벗어난 frame이 나와 처음부터 다시 모을 때 호출한다.
+     *
+     * liveness가 연속 frame을 전제로 판단하므로 보관본도 연속이어야 한다.
+     */
+    suspend fun discardRetainedFrames()
+
+    /**
+     * 이미 초기화된 SDK에 새 [SdkConfig]를 적용한다. 가능한 한 재초기화를 피한다.
+     *
+     * 설정을 바꿀 때마다 `Deinitialize` → `Initialize` → warm-up을 다시 돌면 매번 수 초를 기다려야 한다.
+     * 실제로 다시 초기화해야 하는 변경은 model set 교체뿐이다. threshold와 검사 기준은 SDK에 넣지 않고
+     * Kotlin에서 비교하므로 SDK 호출이 아예 필요 없고, 검출 설정은 `SetMaxDetectableCount` 같은
+     * 실시간 setter가 있으며, extension은 살아 있는 instance에도 `Enable()`할 수 있다.
+     *
+     * SDK에는 extension을 되돌리는 `Disable()`이 없다. 그래서 한 번 켠 extension은 그대로 두고,
+     * 추론에서 쓸지 여부만 [SdkConfig.enabledExtensions]로 정한다. 덕분에 Mode를 오가도 초기화가 없다.
+     *
+     * @return model set이 달라 재초기화가 필요하면 [EngineErrorCode.INVALID_CONFIG] 실패.
+     */
+    suspend fun reconfigure(config: SdkConfig): EngineResult<EngineInfo>
 
     /**
      * 검출 결과만 필요한 경로. `DetectFaceInSingleImage`까지만 호출하고 extension 계산은 건너뛴다.
@@ -55,7 +97,8 @@ interface FaceEngine {
 
     /**
      * 단일 JPEG에서 얼굴을 검출하고 [crop] 기준으로 잘라낸 JPEG를 함께 반환한다.
-     * 앨범에서 고른 기준 사진에 사용하며, camera frame과 같은 `DetectFaceInSingleImage`를 호출한다.
+     * 앨범에서 고른 기준 사진에 사용한다. 한 장짜리 입력이라 추적이 의미 없으므로
+     * camera frame의 `DetectFaceInContinuousImage`와 달리 `DetectFaceInSingleImage`를 호출한다.
      */
     suspend fun detectFaceInSingleImage(
         jpeg: ByteArray,
@@ -63,23 +106,13 @@ interface FaceEngine {
     ): EngineResult<SingleImageReport>
 
     /**
-     * 이미 검출이 끝난 camera frame을 서버 전송용 JPEG로 인코딩한다.
-     * [box]는 같은 frame의 [DetectionReport]에서 얻은 값이어야 좌표계가 일치한다.
-     */
-    suspend fun captureFaceImage(
-        frame: FaceFrame,
-        box: FaceBox,
-        crop: FaceCropSpec = FaceCropSpec.SELFIE,
-    ): EngineResult<CapturedFaceImage>
-
-    /**
      * 새 입력 영상을 시작할 때 호출한다. `ResetTrackState`와 BGR liveness frame buffer를 함께 비운다.
      *
      * Guide(`ResetInputBGRLivenessChecker`): "기존 입력 영상과 다른 새로운 입력 영상이 들어올 시
      * 본 함수를 반드시 호출하여 이전 영상의 프레임을 제거해야 한다."
      *
-     * 이 sample은 추적을 쓰지 않으므로 `ResetTrackState` 자체는 사실상 무해한 호출이지만,
-     * SDK가 들고 있을 수 있는 이전 추적 상태까지 확실히 비우기 위해 함께 호출한다.
+     * camera frame에 `DetectFaceInContinuousImage`를 쓰므로 SDK가 추적 상태를 들고 있다.
+     * 앞사람의 추적 상태가 다음 사람 판정에 섞이지 않도록 함께 비운다.
      */
     suspend fun resetTrackState(): EngineResult<Unit>
 
@@ -207,6 +240,7 @@ data class FacePose(
  * `com.alcherainc.facesdk.type.Face`.
  *
  * @property id "이전 장면에서 추적된 얼굴을 구분할 수 있는 얼굴의 고유한 ID".
+ *  추적이 동작하는 `DetectFaceInContinuousImage`에서만 실제 값이고,
  *  `DetectFaceInSingleImage`로 검출한 경우 `-1`이다.
  */
 data class DetectedFace(
@@ -260,6 +294,19 @@ data class LivenessCheck(
 ) {
     val isLive: Boolean get() = check?.isValid == true
 }
+
+/**
+ * [FaceEngine.finalizeRetainedFrames]의 결과. 촬영 한 번으로 얻는 것 전부다.
+ *
+ * @property frames 조건을 통과한 원본 전체 화면. 보관한 순서 그대로다.
+ * @property compareFace [frames]의 **마지막 장**을 잘라낸 것. `/compare`의 `image_b`.
+ * @property liveness 보관한 frame을 순서대로 넣어 얻은 판정. ANTISPOOFING을 쓰지 않으면 null.
+ */
+data class CapturedBundle(
+    val frames: List<FaceImage>,
+    val compareFace: FaceImage?,
+    val liveness: LivenessCheck?,
+)
 
 /**
  * 추론 한 번을 SDK 호출 단위로 나눈 소요 시간(ms).
@@ -348,8 +395,15 @@ data class DetectionReport(
     val landmark: ThresholdCheck? = null,
     /** `AttributeExtension.CheckMask`. ATTRIBUTE extension이 꺼져 있으면 null. */
     val mask: MaskCheck? = null,
-    /** `AntispoofingExtension.CheckLivenessFromBGRImage`. ANTISPOOFING이 꺼져 있으면 null. */
+    /**
+     * `AntispoofingExtension.CheckLivenessFromBGRImage`.
+     *
+     * 촬영 루프에서는 항상 null이다. liveness는 수집이 끝난 뒤
+     * [FaceEngine.finalizeRetainedFrames]에서 한 번에 판정한다.
+     */
     val liveness: LivenessCheck? = null,
+    /** 이 frame까지 engine이 보관한 통과 frame 수. 촬영 진행률로 쓴다. */
+    val retainedFrames: Int = 0,
 )
 
 /** [detectFaceInSingleImage] 결과. */
@@ -357,14 +411,6 @@ data class SingleImageReport(
     val face: DetectedFace,
     val croppedFace: FaceImage,
     val inferenceMs: Long,
-)
-
-/** [captureFaceImage] 결과. 서버 전송에 그대로 사용한다. */
-data class CapturedFaceImage(
-    /** liveness multiframe 전송용 전체 화면 JPEG. */
-    val fullFrame: FaceImage,
-    /** `/compare` 전송용 얼굴 crop JPEG. */
-    val croppedFace: FaceImage,
 )
 
 data class FaceImage(

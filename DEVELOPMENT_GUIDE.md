@@ -72,7 +72,8 @@ javap -cp app/lib/AlcheraFaceSDK.jar com.alcherainc.facesdk.FaceSDK
 6. `ImageProxy` data는 별도 `ByteArray`로 복사한 뒤 반드시 `close()`합니다.
 7. native result의 `null`, 빈 face list, `last_error`를 모두 확인하고 `EngineResult.Failure`로 변환합니다.
 8. `Bitmap`, stream, native buffer의 소유권과 해제 시점을 변경할 때는 반복 실행으로 memory 증가 여부를 확인합니다.
-9. 새 입력 영상을 시작하면 `resetTrackState()`로 liveness frame buffer를 비웁니다. `CheckLivenessFromBGRImage`는 4 frame이 쌓이기 전까지 유효하지 않습니다. camera frame 검출에 `DetectFaceInSingleImage`를 쓰므로 얼굴 ID는 항상 `-1`이고, 대상이 바뀌었는지는 ID로 알 수 없습니다. 얼굴이 검출되지 않은 frame을 경계로 buffer를 비우는 현재 규칙을 유지하세요.
+9. 새 입력 영상을 시작하면 `resetTrackState()`로 추적 상태와 liveness frame buffer를 함께 비웁니다. `CheckLivenessFromBGRImage`는 4 frame이 쌓이기 전까지 유효하지 않습니다. camera frame 검출은 `DetectFaceInContinuousImage`라 추적 ID가 실제 값을 가지므로, ID가 바뀌거나 얼굴이 사라진 frame을 경계로 buffer를 비우는 현재 규칙을 유지하세요.
+10. **`Deinitialize()` 뒤에는 SDK도 extension도 건드리지 않습니다.** 종료 후 정리 코드는 `clearReferences()`처럼 Kotlin 참조만 비워야 합니다. 예전에 여기서 `ResetInputBGRLivenessChecker()`를 부르다가 설정·Mode 변경마다 앱이 죽었습니다. SDK는 context pool이 빈 상태에서 호출되면 C++ `std::runtime_error("There is no Context registered in context pool")`를 던지는데, 이건 Java 예외로 넘어오지 않아 `runCatching`으로 막을 수 없고 `std::terminate`를 거쳐 SIGABRT로 프로세스가 죽습니다. tombstone의 abort message와 `libAlcheraFaceSDK.so` frame으로 확인할 수 있습니다.
 
 UI에서 Initialize/Warm-up 버튼을 다시 노출하기보다는, 사용자가 Mode와 Config를 선택하면 `ViewModel`이 lifecycle을 순서대로 수행하도록 유지하는 것이 기본 방향입니다.
 
@@ -106,7 +107,7 @@ UI에서 Initialize/Warm-up 버튼을 다시 노출하기보다는, 사용자가
 
 ### 새로운 화면 또는 Mode 추가
 
-화면 상태는 ViewModel이 소유하고 Composable에는 표현과 사용자 event 전달만 둡니다. 새로운 Mode가 SDK extension 구성을 바꾸면 기존 instance에 즉시 `Enable()`하지 말고, 명시적인 config snapshot으로 안전하게 reinitialize합니다.
+화면 상태는 ViewModel이 소유하고 Composable에는 표현과 사용자 event 전달만 둡니다. Mode나 설정이 SDK 구성을 바꾸면 `reconfigure()`로 살아 있는 instance에 적용하고, model set 교체처럼 그럴 수 없는 변경일 때만 전체 초기화로 되돌아갑니다. 새 config는 항상 명시적인 snapshot으로 넘겨 적용 시점을 분명히 합니다.
 
 ### 서버 API 추가 또는 변경
 

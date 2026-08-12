@@ -22,6 +22,7 @@ import com.alchera.facesdk.device.core.PolicyConfig
 import com.alchera.facesdk.device.core.effectiveValidationRules
 import com.alchera.facesdk.device.core.SdkConfig
 import com.alchera.facesdk.device.core.SdkExtension
+import com.alchera.facesdk.device.core.ThresholdCheck
 import com.alchera.facesdk.device.core.ValidationProfile
 import com.alchera.facesdk.device.core.WarmupMode
 import com.alchera.facesdk.device.diagnostics.FrameDropReason
@@ -70,7 +71,8 @@ class DeviceSampleViewModel(
     private val calibrator = OrientationCalibrator(owner)
     private val trace = FramePipelineTrace()
     private val inferenceBusy = AtomicBoolean(false)
-    private val serverVerificationStarted = AtomicBoolean(false)
+    /** 수집 완료 처리를 한 번만 실행하기 위한 표시. 완료 시점에 in-flight frame이 여러 개 남아 있다. */
+    private val finalizeStarted = AtomicBoolean(false)
     private val captureLock = Any()
     private val capturedFrames = mutableListOf<ByteArray>()
     private var capturedFaceJpeg: ByteArray? = null
@@ -257,9 +259,9 @@ class DeviceSampleViewModel(
         _uiState.update { it.copy(serverConfig = it.serverConfig.copy(baseUrl = value.trim())) }
     }
 
-    fun setServerLivenessFrameCount(value: Int) {
+    fun setCapturedFrameTarget(value: Int) {
         if (_uiState.value.isInitializing) return
-        _uiState.update { it.copy(serverLivenessFrameCount = value.coerceIn(MIN_SERVER_FRAMES, MAX_SERVER_FRAMES)) }
+        _uiState.update { it.copy(capturedFrameTarget = value.coerceIn(MIN_CAPTURE_FRAMES, MAX_CAPTURE_FRAMES)) }
     }
 
     // endregion
@@ -369,7 +371,7 @@ class DeviceSampleViewModel(
         _uiState.update {
             it.copy(
                 orientation = orientation,
-                captureReadyFrames = 0,
+                lastLiveness = null,
                 capturedFrameCount = 0,
                 report = null,
                 resultCode = null,
@@ -395,7 +397,10 @@ class DeviceSampleViewModel(
                     runCalibration(frame, orientation)
                     return@launch
                 }
-                val report = when (val result = owner.detectFaceInSingleImage(frame)) {
+                val snapshot = _uiState.value
+                // 촬영 화면에서만 통과 frame을 보관한다. 보관은 engine이 하고 인코딩은 하지 않는다.
+                val retainLimit = if (snapshot.step == SampleStep.CAPTURE) snapshot.requiredCaptureFrames else 0
+                val report = when (val result = owner.detectFaceInContinuousImage(frame, retainLimit)) {
                     is EngineResult.Success -> result.value
                     is EngineResult.Failure -> {
                         trace.onDetectionFailed(result.error)
@@ -405,62 +410,74 @@ class DeviceSampleViewModel(
                         return@launch
                     }
                 }
-                val snapshot = _uiState.value
-                val ready = isCaptureReady(report, snapshot.activeConfig)
-                if (ready && snapshot.step == SampleStep.CAPTURE) {
-                    collectCapturedFrame(frame, report, snapshot.requiredCaptureFrames)
-                }
-                publishReport(report, ready)
+                publishReport(report, FaceResultEvaluator.evaluate(report))
             } finally {
                 inferenceBusy.set(false)
             }
         }
     }
 
-    private fun publishReport(report: DetectionReport, ready: Boolean) {
+    private fun publishReport(report: DetectionReport, resultCode: FaceResultCode) {
         val updated = _uiState.updateAndGet { state ->
-            val readyFrames = if (ready) state.captureReadyFrames + 1 else 0
-            val advance = state.step == SampleStep.CAPTURE && readyFrames >= state.requiredCaptureFrames
             state.copy(
                 report = report,
-                resultCode = FaceResultEvaluator.evaluate(report),
+                resultCode = resultCode,
                 analyzedFrames = state.analyzedFrames + 1,
-                captureReadyFrames = readyFrames,
-                step = if (advance) SampleStep.RESULT else state.step,
+                capturedFrameCount = if (state.step == SampleStep.CAPTURE) {
+                    report.retainedFrames
+                } else {
+                    state.capturedFrameCount
+                },
                 error = null,
             )
         }
-        trace.onDetection(report, updated.resultCode, ready)
-        // 촬영이 끝난 뒤 남은 in-flight frame이 서버 요청을 중복 실행하지 않도록 1회만 통과시킨다.
-        if (updated.step == SampleStep.RESULT && updated.mode == SampleMode.SERVER &&
-            serverVerificationStarted.compareAndSet(false, true)
+        trace.onDetection(report, updated.resultCode, resultCode == FaceResultCode.OK)
+        // 필요한 장수를 채우면 촬영을 끝내고 liveness 판정과 인코딩으로 넘어간다.
+        // in-flight frame이 남아 있어도 한 번만 통과시킨다.
+        if (updated.step == SampleStep.CAPTURE &&
+            report.retainedFrames >= updated.requiredCaptureFrames &&
+            finalizeStarted.compareAndSet(false, true)
         ) {
-            runServerVerification()
+            finalizeCapture()
         }
     }
 
     /**
-     * 통과한 frame을 JPEG로 인코딩해 보관한다.
+     * 수집을 끝내고 liveness 판정과 JPEG 인코딩을 한 번에 처리한다.
      *
-     * 원본 전체는 liveness 전송본([capturedFrames])으로 [limit]장까지 모으고, `/compare`의 `image_b`는
-     * 그중 **마지막 장**의 `croppedFace`를 쓴다. frame을 하나 담을 때마다 [capturedFaceJpeg]를 덮어쓰므로,
-     * [limit]에 도달해 수집이 멈춘 시점에 남아 있는 값이 곧 마지막 원본의 crop이다.
-     *
-     * Server Mode에서는 이 둘을 그대로 서버로 보내고, 두 mode 모두 [saveCapturedFrames]로 앨범에 저장한다.
+     * 이 두 작업을 촬영 루프에 두면 frame마다 400ms + 200ms 안팎이 붙어 "수집중"이 그만큼 길어진다.
+     * 참고 구현인 Lite sample도 촬영 루프에서는 검사만 하고 결과 화면에서 이 둘을 처리한다.
      */
-    private suspend fun collectCapturedFrame(frame: FaceFrame, report: DetectionReport, limit: Int) {
-        val box = report.faces.firstOrNull()?.box ?: return
-        if (synchronized(captureLock) { capturedFrames.size } >= limit) return
-        when (val captured = owner.captureFaceImage(frame, box, FaceCropSpec.SELFIE)) {
-            is EngineResult.Success -> {
-                val count = synchronized(captureLock) {
-                    capturedFrames += captured.value.fullFrame.jpeg
-                    capturedFaceJpeg = captured.value.croppedFace.jpeg
-                    capturedFrames.size
+    private fun finalizeCapture() {
+        _uiState.update { it.copy(step = SampleStep.RESULT, isFinalizingCapture = true) }
+        viewModelScope.launch(Dispatchers.Default) {
+            when (val result = owner.finalizeRetainedFrames(FaceCropSpec.SELFIE)) {
+                is EngineResult.Success -> {
+                    val bundle = result.value
+                    synchronized(captureLock) {
+                        capturedFrames.clear()
+                        capturedFrames += bundle.frames.map { it.jpeg }
+                        capturedFaceJpeg = bundle.compareFace?.jpeg
+                    }
+                    logInfo(
+                        "촬영 확정 frames=${bundle.frames.size}" +
+                            " liveness=${bundle.liveness?.check?.confidence ?: "-"}",
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isFinalizingCapture = false,
+                            capturedFrameCount = bundle.frames.size,
+                            lastLiveness = bundle.liveness?.check ?: it.lastLiveness,
+                            error = null,
+                        )
+                    }
                 }
-                _uiState.update { it.copy(capturedFrameCount = count) }
+                is EngineResult.Failure -> {
+                    logWarn("촬영 확정 실패 [${result.error.code}] ${result.error.message}", result.error.cause)
+                    _uiState.update { it.copy(isFinalizingCapture = false, error = result.error) }
+                }
             }
-            is EngineResult.Failure -> _uiState.update { it.copy(error = captured.error) }
+            if (_uiState.value.mode == SampleMode.SERVER) runServerVerification()
         }
     }
 
@@ -608,7 +625,7 @@ class DeviceSampleViewModel(
                 report = null,
                 resultCode = null,
                 cameraError = null,
-                captureReadyFrames = 0,
+                lastLiveness = null,
                 server = ServerVerification(),
                 capturedFrameCount = 0,
                 capturedSave = CaptureSaveState(),
@@ -620,11 +637,32 @@ class DeviceSampleViewModel(
     }
 
     private fun clearCapture() {
-        serverVerificationStarted.set(false)
+        finalizeStarted.set(false)
         synchronized(captureLock) {
             capturedFrames.clear()
             capturedFaceJpeg = null
         }
+        viewModelScope.launch { owner.discardRetainedFrames() }
+    }
+
+    /**
+     * 살아 있는 SDK에는 config만 다시 적용하고, 그럴 수 없을 때만 전체 초기화로 되돌아간다.
+     *
+     * 최초 init과 warm-up은 한 번이면 되고 그 뒤 Mode 전환이나 설정 변경은 기다릴 일이 아니다.
+     * 되돌아가는 경우는 model set 교체처럼 SDK를 새로 올려야 하는 변경뿐이다.
+     */
+    private suspend fun applyConfig(config: SdkConfig, observer: EngineObserver): EngineResult<EngineInfo> {
+        if (owner.state == EngineState.READY) {
+            when (val reconfigured = owner.reconfigure(config)) {
+                is EngineResult.Success -> return reconfigured
+                is EngineResult.Failure -> {
+                    logInfo("reconfigure 불가, 전체 초기화로 진행합니다: ${reconfigured.error.message}")
+                    val closed = owner.deinitialize()
+                    if (closed is EngineResult.Failure) return closed
+                }
+            }
+        }
+        return owner.initialize(config, observer)
     }
 
     private fun initialize(
@@ -642,31 +680,20 @@ class DeviceSampleViewModel(
                 report = null,
                 resultCode = null,
                 mode = selectedMode ?: it.mode,
-                captureReadyFrames = 0,
+                lastLiveness = null,
                 server = ServerVerification(),
                 capturedFrameCount = 0,
                 capturedSave = CaptureSaveState(),
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            if (owner.state == EngineState.READY) {
-                when (val closed = owner.deinitialize()) {
-                    is EngineResult.Success -> Unit
-                    is EngineResult.Failure -> {
-                        _uiState.update {
-                            it.copy(isInitializing = false, engineState = owner.state, error = closed.error)
-                        }
-                        return@launch
-                    }
-                }
-            }
             val observer = EngineObserver { progress ->
                 logInfo("init ${progress.state}/${progress.stage} ${progress.message}")
                 _uiState.update { state ->
                     state.copy(engineState = progress.state, progress = (state.progress + progress).takeLast(12))
                 }
             }
-            when (val result = owner.initialize(config, observer)) {
+            when (val result = applyConfig(config, observer)) {
                 is EngineResult.Success -> {
                     logInfo(
                         "init 완료 sdk=${result.value.sdkVersion}" +
@@ -700,10 +727,15 @@ class DeviceSampleViewModel(
         _uiState.update { it.copy(configDraft = transform(it.configDraft).snapshot()) }
     }
 
-    private fun baseConfig(): SdkConfig = _uiState.value.configDraft.copy(
-        enabledExtensions = SdkConfig.REQUIRED_EXTENSIONS,
-        warmupMode = WarmupMode.ENABLED_EXTENSIONS,
-    ).snapshot()
+    /**
+     * 시작 시 한 번 거는 초기화 config. Client Mode와 같은 확장 구성을 쓴다.
+     *
+     * 예전에는 여기서 필수 확장만 켜서, Client Mode를 고를 때마다 deinit + init + warm-up을 다시 했다.
+     * 기준 사진 단계는 확장을 더 켜도 비용이 거의 늘지 않는 반면 Client 진입은 통째로 공짜가 되므로,
+     * 흔한 경로의 초기화 횟수가 2번에서 1번으로 준다.
+     * Server Mode는 확장이 적어 추론이 빠른 쪽이 이득이라 진입할 때 한 번 다시 초기화한다.
+     */
+    private fun baseConfig(): SdkConfig = configFor(SampleMode.CLIENT)
 
     private fun configFor(mode: SampleMode): SdkConfig {
         val optional = if (mode == SampleMode.CLIENT) {
@@ -720,20 +752,10 @@ class DeviceSampleViewModel(
     companion object {
         val OPTIONAL_CLIENT_EXTENSIONS = setOf(SdkExtension.FEATURE, SdkExtension.ANTISPOOFING)
 
-        /** Server Mode의 liveness multiframe frame 수 범위. */
-        const val MIN_SERVER_FRAMES = FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES
-        const val MAX_SERVER_FRAMES = 10
+        /** 한 번의 촬영에서 모을 원본 frame 수의 범위. */
+        const val MIN_CAPTURE_FRAMES = 1
+        const val MAX_CAPTURE_FRAMES = 20
     }
-}
-
-/**
- * `FaceResultEvaluator`가 OK를 주더라도, ANTISPOOFING extension을 사용하는 동안에는
- * liveness가 아직 4 frame을 모으지 못한 상태를 촬영 완료로 보지 않는다.
- */
-private fun isCaptureReady(report: DetectionReport, activeConfig: SdkConfig?): Boolean {
-    if (FaceResultEvaluator.evaluate(report) != FaceResultCode.OK) return false
-    val antispoofingEnabled = SdkExtension.ANTISPOOFING in activeConfig?.enabledExtensions.orEmpty()
-    return !antispoofingEnabled || report.liveness?.check != null
 }
 
 data class CaptureSaveState(
@@ -804,7 +826,13 @@ data class DeviceSampleUiState(
     val cameraError: String? = null,
     val analyzedFrames: Long = 0,
     val inferenceFailures: Long = 0,
-    val captureReadyFrames: Int = 0,
+    /**
+     * 마지막으로 실제 계산된 liveness 값.
+     *
+     * liveness는 다른 검사를 모두 통과한 frame에서만 호출하므로 [report]의 값은 자주 비어 있다.
+     * 화면에서 수치가 깜박이지 않도록 마지막 값을 남긴다.
+     */
+    val lastLiveness: ThresholdCheck? = null,
     /**
      * 화면 preview와 SDK 입력이 공유하는 단일 회전 모델.
      *
@@ -815,34 +843,42 @@ data class DeviceSampleUiState(
     val orientation: FrameOrientation = FrameOrientation(),
     val calibration: OrientationCalibration = OrientationCalibration(),
     val serverConfig: FaceServerConfig = FaceServerConfig(),
-    val serverLivenessFrameCount: Int = FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES,
+    /** 한 번의 촬영에서 모을 원본 frame 수. 설정에서 1~20으로 바꾼다. */
+    val capturedFrameTarget: Int = FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES,
     val server: ServerVerification = ServerVerification(),
     /** 앨범 저장에 사용할 수 있는, 현재 보관 중인 촬영 frame 수. */
     val capturedFrameCount: Int = 0,
+    /** 수집을 끝내고 liveness 판정과 JPEG 인코딩을 처리하는 중. */
+    val isFinalizingCapture: Boolean = false,
     val capturedSave: CaptureSaveState = CaptureSaveState(),
 ) {
     val isCaptureReady: Boolean
-        get() = resultCode == FaceResultCode.OK && captureReadyFrames > 0
+        get() = resultCode == FaceResultCode.OK && capturedFrameCount > 0
 
     /**
-     * 결과 화면으로 넘어가기 전에 모아야 하는 liveness 원본 frame 수.
+     * Client Mode 최종 판정.
      *
-     * `CheckLivenessFromBGRImage`가 4 frame을 요구하므로 두 mode 모두 최소 4장을 모은다.
-     * Server Mode는 liveness zip에 넣을 장수를 설정에서 늘릴 수 있고, 그 값은 항상 4 이상이다.
+     * 촬영이 끝나 [isFinalizingCapture]가 내려가고, liveness가 기준을 넘었을 때만 성공이다.
+     * ANTISPOOFING을 쓰지 않으면 [lastLiveness]가 null이므로 liveness 조건은 없는 것으로 본다.
+     */
+    val isClientAuthenticated: Boolean
+        get() = capturedFrameCount > 0 && !isFinalizingCapture && lastLiveness?.isValid != false
+
+    /**
+     * 결과 화면으로 넘어가기 전에 모아야 하는 원본 frame 수. 두 mode가 같은 값을 쓴다.
+     *
+     * SDK의 liveness는 연속 [FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES]장을 요구하므로,
+     * 이 값이 그보다 작으면 판정에 쓸 frame이 부족해 liveness 값이 나오지 않는다.
      */
     val requiredCaptureFrames: Int
-        get() = if (mode == SampleMode.SERVER) {
-            serverLivenessFrameCount
-        } else {
-            FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES
-        }
+        get() = capturedFrameTarget
 
     /**
-     * 앨범에 저장될 이미지 수. 기본 구성은 6장이다.
+     * 앨범에 저장될 이미지 수. [requiredCaptureFrames]가 기본값 4일 때 6장이다.
      *
      * | 구분 | 장수 | 출처 |
      * |---|---|---|
-     * | liveness 원본 | [requiredCaptureFrames] (기본 4) | 조건을 만족한 촬영 frame 전체 |
+     * | liveness 원본 | [requiredCaptureFrames] | 조건을 만족한 촬영 frame 전체 |
      * | compare `image_b` | 1 | liveness 원본 중 **마지막 장**을 `croppedFace`한 것 |
      * | compare `image_a` | 1 | 앨범에서 고른 기준 사진을 `croppedFace`한 것 |
      */

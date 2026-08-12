@@ -7,33 +7,42 @@ import org.junit.Test
 /**
  * 촬영 1회에 남겨야 하는 이미지 구성을 고정한다.
  *
- * 요구 사항은 총 6장이다. liveness 원본 4장과 compare 2장(앨범 기준 사진 1장,
- * 원본 마지막 장의 `croppedFace` 1장). Client/Server 어느 mode에서도 같아야 한다.
+ * 원본 N장과 compare 2장(앨범 기준 사진 1장, 원본 마지막 장의 `croppedFace` 1장)이므로 언제나 N+2장이다.
+ * N은 설정에서 1~20으로 바꾸며 Client/Server 어느 mode에서도 같아야 한다.
  */
 class CapturedImageCompositionTest {
     @Test
-    fun bothModesCollectFourLivenessFrames() {
-        assertEquals(4, FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES)
+    fun bothModesUseTheSameFrameTarget() {
         assertEquals(4, state(SampleMode.CLIENT).requiredCaptureFrames)
         assertEquals(4, state(SampleMode.SERVER).requiredCaptureFrames)
     }
 
     @Test
-    fun aCompletedCaptureProducesSixImages() {
+    fun capturedImageCountIsAlwaysOriginalsPlusTwo() {
+        val targets = listOf(
+            DeviceSampleViewModel.MIN_CAPTURE_FRAMES,
+            4,
+            DeviceSampleViewModel.MAX_CAPTURE_FRAMES,
+        )
         for (mode in SampleMode.entries) {
-            val completed = state(mode).let { it.copy(capturedFrameCount = it.requiredCaptureFrames) }
+            for (target in targets) {
+                val completed = state(mode)
+                    .copy(capturedFrameTarget = target)
+                    .let { it.copy(capturedFrameCount = it.requiredCaptureFrames) }
 
-            assertEquals("mode=$mode", 6, completed.capturedImageCount)
+                assertEquals("mode=$mode target=$target", target + 2, completed.capturedImageCount)
+            }
         }
     }
 
-    /** Server Mode에서 liveness 장수를 늘리면 그만큼만 늘어난다. compare 2장은 그대로다. */
+    /** 1장으로 줄여도 SDK가 요구하는 liveness 연속 frame 수와는 무관하다. */
     @Test
-    fun raisingTheLivenessFrameCountOnlyAddsOriginals() {
-        val state = state(SampleMode.SERVER).copy(serverLivenessFrameCount = 6)
+    fun aSingleFrameTargetIsIndependentOfTheSdkLivenessRequirement() {
+        val single = state(SampleMode.CLIENT).copy(capturedFrameTarget = 1)
 
-        assertEquals(6, state.requiredCaptureFrames)
-        assertEquals(8, state.copy(capturedFrameCount = 6).capturedImageCount)
+        assertEquals(1, single.requiredCaptureFrames)
+        assertEquals(4, FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES)
+        assertEquals(3, single.copy(capturedFrameCount = 1).capturedImageCount)
     }
 
     @Test

@@ -83,15 +83,19 @@ CameraX가 알려주는 `ImageProxy.imageInfo.rotationDegrees`는 sensor 장착 
 
 ### 촬영 1회에 수집하는 이미지
 
-촬영 한 번에 기본 6장을 남깁니다. Client/Server 어느 mode에서도 같습니다.
+촬영 한 번에 원본 N장과 compare 2장, 합쳐서 N+2장을 남깁니다. Client/Server 어느 mode에서도 같습니다.
 
 | 파일 | 장수 | 내용 |
 |---|---|---|
-| `..._liveness1` ~ `_liveness4` | 4 | 조건을 만족한 촬영 frame의 원본 전체 화면. Server Mode에서 liveness zip으로 전송 |
-| `..._compare_image_b_liveness4` | 1 | **원본 마지막 장**을 margin `0.33` / width `200`으로 `croppedFace`한 것. `/compare`의 `image_b` |
+| `..._liveness1` ~ `_livenessN` | N | 조건을 만족한 촬영 frame의 원본 전체 화면. Server Mode에서 liveness zip으로 전송 |
+| `..._compare_image_b_livenessN` | 1 | **원본 마지막 장**을 margin `0.33` / width `200`으로 `croppedFace`한 것. `/compare`의 `image_b` |
 | `..._compare_image_a_reference` | 1 | 앨범에서 고른 기준 사진을 margin `0.25` / width `150`으로 `croppedFace`한 것. `/compare`의 `image_a` |
 
-liveness 원본이 4장인 것은 `CheckLivenessFromBGRImage`가 4 frame을 요구하기 때문이며, Server Mode 설정에서 이 장수를 늘리면 원본만 늘고 compare 2장은 그대로입니다. `image_b`는 frame을 담을 때마다 덮어써서 마지막 장의 crop이 남습니다. 결과 화면에 구성과 합계를 표시하고, `CapturedImageCompositionTest`가 이 구성을 고정합니다.
+N은 설정의 "수집할 원본 frame 수"로 1~20에서 고르며 기본값은 4입니다. `image_b`는 frame을 담을 때마다 덮어써서 마지막 장의 crop이 남습니다. 결과 화면에 구성과 합계를 표시하고, `CapturedImageCompositionTest`가 이 구성을 고정합니다.
+
+촬영 루프는 검사만 합니다. 검사를 모두 통과한 frame을 N장 모으면 결과 화면으로 넘어가고, 거기서 `finalizeRetainedFrames()`가 liveness 판정과 JPEG 인코딩을 한 번에 처리합니다. 그래서 추론 N번이면 촬영이 끝납니다. 중간에 조건을 벗어난 frame이 나오면 모아 둔 것을 버리고 처음부터 다시 담습니다. liveness가 연속 frame을 전제로 판단하므로 수집본도 연속이어야 하기 때문입니다.
+
+N을 `4`보다 작게 두면 liveness 판정에 필요한 연속 4장이 모이지 않아 liveness 값이 나오지 않습니다. 결과 화면에 그 사실을 표시합니다.
 
 결과 화면의 "앨범에 저장"은 위 이미지를 기기 앨범 `Pictures/FaceSDK Android Test`에 JPEG로 남깁니다. 판정 요약은 MediaStore의 `DESCRIPTION`에 함께 기록합니다. Android 10 미만에서는 저장 직전에 `WRITE_EXTERNAL_STORAGE` 권한을 요청합니다.
 
@@ -130,7 +134,8 @@ Guide 문서에는 오타와 상충하는 설명이 있어, 판단이 갈리는 
 | Sample | 대응하는 Guide API |
 |---|---|
 | `FaceEngine.initialize` | `FaceSDK.Initialize(String)` + 각 extension의 `Enable(boolean)` |
-| `FaceEngine.detectFaceInSingleImage(FaceFrame)` | `FaceSDK.DetectFaceInSingleImage(InputImage)` |
+| `FaceEngine.detectFaceInContinuousImage(FaceFrame)` | `FaceSDK.DetectFaceInContinuousImage(InputImage)` |
+| `FaceEngine.reconfigure(SdkConfig)` | `SetMaxDetectableCount` / `SetDetectableSize` / `SetDetectingInterval` + 부족한 extension만 `Enable(boolean)` |
 | `FaceEngine.detectFaceInSingleImage(ByteArray, FaceCropSpec)` | `FaceSDK.DetectFaceInSingleImage(InputImage)` |
 | `FaceEngine.probeFaces(FaceFrame)` | `FaceSDK.DetectFaceInSingleImage(InputImage)` (방향 보정 전용, extension 계산 생략) |
 | `FaceEngine.resetTrackState` | `FaceSDK.ResetTrackState()` + `AntispoofingExtension.ResetInputBGRLivenessChecker()` |
@@ -175,7 +180,7 @@ Lite sample은 native API를 직접 부르지 않고 `AlcheraFaceSDKPro` AAR의 
 - Lite Guide의 `ALCFaceValidationInfo` 표와 `ALCFaceResult` 표는 pitch over/under 설명이 서로 반대입니다. `ALCFaceResult`의 주석(`errPitchOver`=고개를 내렸을 때)과 Lite sample의 안내 문구(`errPitchOver`→"고개를 들어주세요.")가 서로 일치하므로 그쪽을 따릅니다. 즉 `pitchDegree`가 커질수록 고개를 숙인 상태이고, `isValidPitchOver`는 `pitchDegree < pitchMax`입니다.
 - 마스크는 Lite Guide의 "Threshold 보다 낮을 경우 마스크 착용으로 판단"에 따라 다른 판정과 방향이 반대이므로, 헷갈리지 않도록 `ThresholdCheck`가 아닌 별도 타입 `MaskCheck.isMasked`로 노출합니다.
 - `CheckLivenessFromBGRImage`는 4 frame이 쌓여야 유효하므로, 그 전까지 `LivenessCheck.check`는 `null`이고 촬영 완료로 판정하지 않습니다.
-- `ALCFaceSDK.livenessThreshold`의 하드코딩 기본값은 `0.8808f`지만 Lite Guide 표와 동봉 model 기준은 `0.9684f`입니다. `ALCFaceSDK`는 model을 원격에서 받을 때 asset 서버 응답으로 threshold를 덮어쓰므로 실제 운영값은 model 버전에 종속적입니다. 이 sample은 model을 asset에 동봉하므로 `PolicyConfig`의 값을 model 교체 시 직접 갱신해야 합니다.
+- `PolicyConfig.livenessThreshold`는 Client Mode 전용이며 `ALCFaceSDK.livenessThreshold`와 같은 `0.8808f`입니다. Server Mode는 Face Server가 다른 model로 판정하므로 이 값을 쓰지 않고 응답의 `threshold_info.auto_approve.min`과 `is_live`를 그대로 따릅니다. 앱이 임의의 기준으로 서버 판정을 다시 매기면 서버와 결론이 갈리기 때문입니다. threshold는 model 버전에 종속적이므로 `ALCFaceSDK`는 model을 원격에서 받을 때 asset 서버 응답으로 덮어쓰지만, 이 sample은 model을 asset에 동봉하므로 model 교체 시 값을 직접 갱신해야 합니다.
 
 ### 검사 preset과 판정식
 
@@ -314,7 +319,7 @@ when (val initialized = engine.initialize(config, observer)) {
     is EngineResult.Failure -> handle(initialized.error)
 }
 
-val result = engine.detectFaceInSingleImage(frame)
+val result = engine.detectFaceInContinuousImage(frame)
 engine.deinitialize()
 ```
 
@@ -345,7 +350,7 @@ for f in $(ls bin | grep -v '^\.' | sort); do
 done
 ```
 
-Sample UI에서는 고객이 Initialize/Warm-up 순서를 직접 조작하지 않습니다. 시작 시 전체 `bin` directory를 model path로 전달하고 필수 `ATTRIBUTE` extension을 Enable한 뒤 자동 warm-up합니다. 얼굴 검출은 확장이 아니라 SDK 기본 기능이므로 별도 Enable이 필요하지 않습니다. Client Mode를 선택하면 설정에서 허용한 `FEATURE + ANTISPOOFING` extension을 추가한 config로 안전하게 reinitialize하고 자동 warm-up합니다. extension model/license가 없으면 `Enable()`의 native error를 화면에 표시합니다. Warm-up image에 얼굴이 없더라도 detection 호출 자체의 예열은 인정하여 SDK `READY` 전환을 막지 않으며, 얼굴이 검출된 경우에만 extension별 warm-up을 추가 수행합니다.
+Sample UI에서는 고객이 Initialize/Warm-up 순서를 직접 조작하지 않습니다. 시작 시 전체 `bin` directory를 model path로 전달하고, 설정에서 허용한 `FEATURE + ANTISPOOFING`까지 포함해 Client Mode와 같은 구성으로 Enable한 뒤 자동 warm-up합니다. 얼굴 검출은 확장이 아니라 SDK 기본 기능이므로 별도 Enable이 필요하지 않습니다. 최초 init과 warm-up은 이 한 번뿐입니다. 그 뒤 Mode를 오가거나 설정을 바꿔도 `reconfigure()`가 살아 있는 instance에 값만 다시 적용하므로 기다릴 일이 없습니다. threshold와 검사 기준은 SDK에 넣지 않고 Kotlin에서 비교하므로 SDK 호출이 아예 필요 없고, 검출 설정은 실시간 setter가 있으며, extension은 살아 있는 instance에도 `Enable()`할 수 있습니다. SDK에 extension을 되돌리는 `Disable()`이 없으므로 한 번 켠 extension은 그대로 두고 추론에서 쓸지 여부만 config로 정합니다. 그래서 Server Mode로 넘어가도 `FEATURE + ANTISPOOFING` 계산은 빠지고 초기화는 일어나지 않습니다. 전체 초기화로 되돌아가는 경우는 model set 교체뿐입니다. extension model/license가 없으면 `Enable()`의 native error를 화면에 표시합니다. Warm-up image에 얼굴이 없더라도 detection 호출 자체의 예열은 인정하여 SDK `READY` 전환을 막지 않으며, 얼굴이 검출된 경우에만 extension별 warm-up을 추가 수행합니다.
 
 Validation preset은 `ALCFaceValidationConfig`와 동일하게 `DISABLED`, `GENERAL`, `FINANCE`, `ENTRANCE`를 제공하고 고객 숫자 입력을 받는 `CUSTOM`을 추가합니다. 각 preset의 실제 값은 [검사 preset과 판정식](#검사-preset과-판정식)에 있습니다. CUSTOM은 pitch min/max, yaw/roll max, 얼굴 width/height 비율, 중앙 위치 허용률을 직접 입력하며 `SdkConfigValidator`가 범위를 검사합니다. 각 값에 `0`을 넣으면 그 검사만 끌 수 있습니다.
 
@@ -381,8 +386,10 @@ val customPolicy = PolicyConfig(
 
 - 기존 모바일용 `FaceSdkPro.aar` public API는 이 sample에서 변경하지 않습니다. 기존 고객은 AAR 경로를 계속 사용할 수 있습니다.
 - 새 장비용 contract는 기존 AAR API와 binary/source compatible하지 않습니다. 마이그레이션 시 import, 초기화, frame 입력, 종료 코드를 변경해야 합니다.
-- Guide 명칭 정렬 과정에서 `engine-core` contract의 이름이 바뀌었습니다. 이전 draft를 이미 사용 중이라면 `FaceFeature`→`SdkExtension`, `SdkConfig.enabledFeatures`→`enabledExtensions`, `detectFace`/`detectFaceInContinuousImage`→`detectFaceInSingleImage(FaceFrame)`, `cropFace`→`detectFaceInSingleImage(ByteArray, FaceCropSpec)`, `DetectedFace.trackingId`→`id`로 이전해야 합니다. 위 매핑표가 전체 목록입니다.
-- camera frame 검출은 `DetectFaceInContinuousImage`가 아니라 `DetectFaceInSingleImage`를 사용합니다. 참고 구현인 `ALCFaceDetection`과 같은 선택이며, 이 때문에 `DetectedFace.id`는 항상 `-1`입니다. 얼굴이 바뀌었는지 ID로 구분할 수 없으므로 liveness frame buffer는 얼굴이 검출되지 않은 frame을 경계로 비웁니다.
+- Guide 명칭 정렬 과정에서 `engine-core` contract의 이름이 바뀌었습니다. 이전 draft를 이미 사용 중이라면 `FaceFeature`→`SdkExtension`, `SdkConfig.enabledFeatures`→`enabledExtensions`, `detectFace`→`detectFaceInContinuousImage(FaceFrame)`, `cropFace`→`detectFaceInSingleImage(ByteArray, FaceCropSpec)`, `DetectedFace.trackingId`→`id`로 이전해야 합니다. 위 매핑표가 전체 목록입니다.
+- camera frame 검출은 `DetectFaceInContinuousImage`를 사용합니다. 연속 영상에서 SDK가 추적을 쓰므로 매 frame 전체 검출을 도는 `DetectFaceInSingleImage`보다 쌉니다. 한때 이 경로가 `CanNotReadModel`로 실패해 single로 우회했는데, 원인은 model manifest에 40개 중 19개만 등재해 추적 model이 설치되지 않은 것이었습니다. manifest를 전체로 바로잡은 뒤 continuous로 되돌렸습니다. 추적이 동작하므로 `DetectedFace.id`가 실제 값을 가지며, ID가 바뀌면 다른 사람으로 보고 liveness frame buffer를 비웁니다. 얼굴이 사라진 frame도 같은 경계입니다.
+- `detection.detectingInterval`은 `SetDetectingInterval(n)`으로 넘어가며 "새 얼굴을 찾는 간격"입니다. 기본값 `1`은 매 frame 새 얼굴을 찾는다는 뜻이라, 추적으로 얻는 이득이 가장 작은 대신 새 사람이 들어왔을 때 반응이 가장 빠릅니다. 더 줄여야 하면 이 값을 올리세요. 대신 그 frame 수만큼 새 얼굴 인식이 늦어집니다.
+- 앨범 기준 사진과 방향 자동 보정은 계속 `DetectFaceInSingleImage`를 씁니다. 한 장짜리 입력이고, 보정은 같은 frame을 네 방향으로 돌려 보므로 추적 상태를 남기면 안 됩니다.
 - 얼굴 검출은 확장이 아니므로 `SdkExtension`에서 제외했고, 필수 확장은 `ATTRIBUTE` 하나입니다.
 - `ValidationProfile.FINANCE`, `ENTRANCE`는 Lite Guide의 preset과 맞추기 위해 다시 제공합니다.
 - `DetectionReport`의 `featureQuality`/`maskConfidence`/`livenessConfidence` float 필드는 confidence와 threshold, 판정을 함께 담는 `ThresholdCheck`/`MaskCheck`/`LivenessCheck`로 대체되었습니다.
@@ -411,7 +418,15 @@ arrived=30 analyzed=12 face=0 drop.busy=18 infer=71ms fps=12.0 input=1280x720 vi
 infer=1707ms [input=9 detect=131 landmark=28 mask=24 quality=812 fasQuality=298 liveness=405]
 ```
 
-`input`은 `GetInputImageFromNV21Buffer`(NV21 회전 + BGR 변환), `detect`는 `DetectFaceInSingleImage`이고 나머지는 각 extension 호출입니다. 호출하지 않은 단계는 표시되지 않습니다. 추론이 느릴 때 어떤 extension을 끄거나 호출 빈도를 낮출지 이 값으로 정합니다. 얼굴이 검출되지 않은 frame은 extension을 호출하지 않으므로 `input`과 `detect`만 나옵니다. 촬영 화면 하단에도 debug build에서 같은 값과 가장 느린 단계를 표시합니다.
+`input`은 `GetInputImageFromNV21Buffer`(NV21 회전 + BGR 변환), `detect`는 `DetectFaceInContinuousImage`이고 나머지는 각 extension 호출입니다. `detect`는 새 얼굴을 찾는 frame에서만 크고 추적으로 따라가는 frame에서는 작습니다. 호출하지 않은 단계는 표시되지 않습니다. 추론이 느릴 때 어떤 extension을 끄거나 호출 빈도를 낮출지 이 값으로 정합니다. 얼굴이 검출되지 않은 frame은 extension을 호출하지 않으므로 `input`과 `detect`만 나옵니다. 촬영 화면 하단에도 debug build에서 같은 값과 가장 느린 단계를 표시합니다.
+
+`liveness`와 JPEG 인코딩은 촬영 루프에 없습니다. 통과한 frame은 engine이 원본 BGR(`InputImage`)과 native `Face`째로 보관하고, 필요한 장수를 채운 뒤 `finalizeRetainedFrames()`가 liveness 판정과 인코딩을 한 번에 처리합니다. 촬영 루프에서 하면 frame마다 liveness 약 400ms와 인코딩 200ms 안팎이 붙어 "수집중" 구간이 그만큼 길어집니다. 참고 구현인 Lite sample도 같은 위치를 씁니다. 촬영 루프에서는 검사만 하고, `ResultFragment`에서 저장한 이미지로 liveness를 판정합니다.
+
+보관한 것이 BGR과 native `Face`이므로 NV21 재변환도 재검출도 하지 않습니다. 예전에는 수집 frame마다 `GetInputImageFromNV21Buffer`를 한 번 더 부르고, BGR을 픽셀 단위 루프로 `ARGB_8888` Bitmap으로 옮긴 뒤 품질 100 JPEG로 인코딩했습니다. 장당 약 11MB를 잡았다 버리는 셈이어서 힙이 작은 장비에서 GC 정지가 잦았습니다. 보관 비용은 장당 `width * height * 3` byte(1280x720이면 약 2.7MB)이므로, 설정에서 수집 장수를 크게 올리면 그만큼 상주 메모리가 늘어납니다.
+
+단계별 비용 차이가 크기 때문에 싼 단계부터 계산하고, 탈락이 확정되면 남은 단계를 호출하지 않습니다. `landmark`와 `mask`는 합쳐도 50ms 남짓이라 항상 계산하고, 그 결과로 이미 탈락이면 `fasQuality`(약 300ms) · `quality`(약 800ms) · `liveness`(약 400ms)를 건너뜁니다. 남은 단계도 하나씩 계산할 때마다 다시 판정해 탈락하면 멈춥니다. 어디서 멈출지는 `FaceResultEvaluator`가 정합니다. 우선순위를 추론 코드에 다시 적으면 두 곳이 어긋났을 때 화면에 보이는 error와 실제로 멈춘 이유가 달라집니다.
+
+덕분에 사용자가 자세를 잡는 동안의 frame은 200ms 안팎으로 끝나 안내 문구가 제때 바뀝니다. 다만 모든 검사를 통과하는 frame은 여전히 전체 비용을 냅니다. 탈락한 frame이 나오면 보관본을 버리고 처음부터 다시 모읍니다. `CheckLivenessFromBGRImage`가 연속된 frame을 전제로 판단하므로 보관본도 연속이어야 합니다. 추적 ID가 바뀌거나 얼굴이 사라진 frame도 같은 경계로 봅니다. `CheckLivenessFromBGRImage`는 연속된 frame을 전제로 판단하기 때문에, 중간이 빈 채로 이어서 세면 판정 근거가 흐트러집니다. 그래서 자세가 흔들리면 liveness는 4장부터 다시 모읍니다.
 
 | 증상 | 보이는 값 | 원인 |
 |---|---|---|

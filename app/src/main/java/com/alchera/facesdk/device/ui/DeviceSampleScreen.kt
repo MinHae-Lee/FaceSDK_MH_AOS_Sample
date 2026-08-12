@@ -465,8 +465,8 @@ private fun CaptureMetricsPanel(state: DeviceSampleUiState) {
         ) {
             Text(modeLabel(state.mode), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             Text(
-                if (state.isCaptureReady) {
-                    "자동 촬영 확인 중 ${state.captureReadyFrames}/${state.requiredCaptureFrames}"
+                if (state.capturedFrameCount > 0) {
+                    "수집 ${state.capturedFrameCount}/${state.requiredCaptureFrames}"
                 } else {
                     "자동 촬영 대기"
                 },
@@ -474,11 +474,12 @@ private fun CaptureMetricsPanel(state: DeviceSampleUiState) {
                 style = MaterialTheme.typography.labelLarge,
             )
         }
-        report?.liveness?.takeIf { it.check == null }?.let { liveness ->
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            CompactMetricRow(
-                "Liveness frame",
-                "${liveness.collectedFrames}/${FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES} 수집 중",
+        if (state.capturedFrameCount > 0) {
+            LinearProgressIndicator(
+                progress = {
+                    state.capturedFrameCount.toFloat() / state.requiredCaptureFrames.coerceAtLeast(1)
+                },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -525,9 +526,16 @@ private fun CaptureMetricsPanel(state: DeviceSampleUiState) {
             }
             report?.faceQuality?.let { CompactMetricRow("Face quality", thresholdText(it, "%.2f")) }
             report?.antispoofingFaceQuality?.let { CompactMetricRow("FAS quality", thresholdText(it)) }
-            report?.landmark?.let { CompactMetricRow("Landmark", thresholdText(it)) }
-            report?.mask?.let { CompactMetricRow("Mask", maskText(it)) }
-            report?.liveness?.check?.let { CompactMetricRow("Liveness", thresholdText(it)) }
+            // landmark와 mask는 정상 범위를 벗어나는 일이 드물어, 늘 띄우면 화면만 차지한다.
+            report?.landmark?.takeIf { !it.isValid }?.let { CompactMetricRow("Landmark", thresholdText(it)) }
+            report?.mask?.takeIf { it.isMasked }?.let { CompactMetricRow("Mask", maskText(it)) }
+            // liveness는 통과한 frame에서만 계산하므로 현재 frame에 값이 없으면 마지막 값을 보여준다.
+            state.lastLiveness?.let {
+                CompactMetricRow(
+                    if (report?.liveness?.check != null) "Liveness" else "Liveness (직전)",
+                    thresholdText(it),
+                )
+            }
             report?.validation?.info?.let { info ->
                 CompactMetricRow("Validation", failedValidationChecks(info).joinToString(", ").ifEmpty { "PASS" })
             }
@@ -648,8 +656,22 @@ private fun RotationButton(
 @Composable
 private fun ResultScreen(state: DeviceSampleUiState, viewModel: DeviceSampleViewModel) {
     val report = state.report
-    val passed = if (state.mode == SampleMode.SERVER) state.server.isAuthenticated else state.isCaptureReady
+    val passed = if (state.mode == SampleMode.SERVER) {
+        state.server.isAuthenticated
+    } else {
+        state.isClientAuthenticated
+    }
     StepPage(step = 4, title = "촬영 결과", description = "SDK가 반환한 최신 frame 분석 결과입니다.") {
+        if (state.isFinalizingCapture) {
+            SectionCard("촬영 확정", "수집한 frame으로 liveness 판정과 인코딩을 진행합니다") {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    "이 두 작업은 촬영 중에 하지 않습니다. frame마다 얹으면 수집 구간이 그만큼 길어집니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .size(88.dp)
@@ -680,13 +702,16 @@ private fun ResultScreen(state: DeviceSampleUiState, viewModel: DeviceSampleView
             report?.antispoofingFaceQuality?.let { MetricRow("Antispoofing quality", thresholdText(it)) }
             report?.landmark?.let { MetricRow("Landmark", thresholdText(it)) }
             report?.mask?.let { MetricRow("Mask", maskText(it)) }
-            report?.liveness?.let { liveness ->
-                MetricRow(
-                    "Liveness",
-                    liveness.check?.let { thresholdText(it) }
-                        ?: "frame ${liveness.collectedFrames}/${FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES} · N/A",
-                )
-            }
+            // liveness는 촬영 루프가 아니라 수집이 끝난 뒤 한 번 판정하므로 report에 남지 않는다.
+            MetricRow(
+                "Liveness",
+                when {
+                    state.isFinalizingCapture -> "판정 중…"
+                    state.lastLiveness != null -> thresholdText(state.lastLiveness)
+                    else -> "N/A · 수집 frame ${state.capturedFrameCount}장, " +
+                        "판정에는 ${FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES}장이 필요합니다"
+                },
+            )
         }
         if (state.mode == SampleMode.SERVER) ServerResultSection(state, viewModel)
         SaveCapturedFramesSection(state, viewModel)
@@ -911,13 +936,19 @@ private fun SettingsScreen(state: DeviceSampleUiState, viewModel: DeviceSampleVi
                     viewModel::setAntispoofingFaceQualityThreshold,
                 )
                 ConfigSlider(
-                    "livenessThreshold",
+                    "livenessThreshold (Client 전용)",
                     "%.4f".format(Locale.US, state.configDraft.policy.livenessThreshold),
                     state.configDraft.policy.livenessThreshold,
                     0f..1f,
                     99,
                     editable && SdkExtension.ANTISPOOFING in state.configDraft.enabledExtensions,
                     viewModel::setLivenessThreshold,
+                )
+                Text(
+                    "Server Mode는 다른 모델로 판정하므로 이 값을 쓰지 않고, " +
+                        "서버 응답의 threshold와 is_live를 그대로 따릅니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 ConfigSlider(
                     "faceMaskThreshold",
@@ -1021,6 +1052,28 @@ private fun SettingsScreen(state: DeviceSampleUiState, viewModel: DeviceSampleVi
             }
         }
         item {
+            SectionCard("촬영", "Client / Server Mode에 함께 적용") {
+                ConfigSlider(
+                    "수집할 원본 frame 수",
+                    "${state.capturedFrameTarget}장",
+                    state.capturedFrameTarget.toFloat(),
+                    DeviceSampleViewModel.MIN_CAPTURE_FRAMES.toFloat()..
+                        DeviceSampleViewModel.MAX_CAPTURE_FRAMES.toFloat(),
+                    DeviceSampleViewModel.MAX_CAPTURE_FRAMES - DeviceSampleViewModel.MIN_CAPTURE_FRAMES - 1,
+                    editable,
+                ) { viewModel.setCapturedFrameTarget(it.roundToInt()) }
+                Text(
+                    "조건을 만족한 frame을 이 장수만큼 연속으로 모으면 결과 화면으로 넘어갑니다. " +
+                        "앨범에는 여기에 compare용 2장을 더해 ${state.capturedFrameTarget + 2}장이 저장됩니다. " +
+                        "장수를 늘리면 촬영 시간과 상주 메모리가 함께 늘고, " +
+                        "${FaceSdkLimits.REQUIRED_BGR_LIVENESS_FRAMES}장보다 적게 두면 " +
+                        "liveness 판정에 필요한 연속 frame이 모이지 않아 판정이 나오지 않습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        item {
             SectionCard("Face Server", "Server Mode에서 compare / liveness 요청을 보낼 주소") {
                 OutlinedTextField(
                     value = state.serverConfig.baseUrl,
@@ -1043,14 +1096,6 @@ private fun SettingsScreen(state: DeviceSampleUiState, viewModel: DeviceSampleVi
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
-                ConfigSlider(
-                    "Liveness frame 수",
-                    state.serverLivenessFrameCount.toString(),
-                    state.serverLivenessFrameCount.toFloat(),
-                    DeviceSampleViewModel.MIN_SERVER_FRAMES.toFloat()..DeviceSampleViewModel.MAX_SERVER_FRAMES.toFloat(),
-                    DeviceSampleViewModel.MAX_SERVER_FRAMES - DeviceSampleViewModel.MIN_SERVER_FRAMES - 1,
-                    editable,
-                ) { viewModel.setServerLivenessFrameCount(it.roundToInt()) }
                 Text(
                     "암호화(encrypt_mode)는 이 sample의 범위가 아니므로 평문 multipart로만 전송합니다.",
                     style = MaterialTheme.typography.bodySmall,

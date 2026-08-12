@@ -5,7 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.SystemClock
-import com.alchera.facesdk.device.core.CapturedFaceImage
+import com.alchera.facesdk.device.core.CapturedBundle
 import com.alchera.facesdk.device.core.DetectedFace
 import com.alchera.facesdk.device.core.DetectionReport
 import com.alchera.facesdk.device.core.EngineError
@@ -22,6 +22,8 @@ import com.alchera.facesdk.device.core.FaceEngine
 import com.alchera.facesdk.device.core.FaceFrame
 import com.alchera.facesdk.device.core.FaceImage
 import com.alchera.facesdk.device.core.FacePose
+import com.alchera.facesdk.device.core.FaceResultCode
+import com.alchera.facesdk.device.core.FaceResultEvaluator
 import com.alchera.facesdk.device.core.FaceSdkError
 import com.alchera.facesdk.device.core.FaceSdkLimits
 import com.alchera.facesdk.device.core.FaceValidationEvaluator
@@ -76,6 +78,20 @@ class AndroidFaceEngine(
     private var activeConfig: SdkConfig? = null
     private var engineInfo: EngineInfo? = null
     private var livenessFrameCount = 0
+
+    /** `DetectFaceInContinuousImage`가 주는 추적 ID. 대상이 바뀌었는지 판단하는 데만 쓴다. */
+    private var lastFaceId: Int? = null
+
+    /**
+     * 모든 검사를 통과해 촬영본으로 확정된 frame.
+     *
+     * 원본 BGR([InputImage])과 native [NativeFace]를 함께 들고 있다. liveness와 JPEG 인코딩은
+     * [finalizeRetainedFrames]가 이것으로 처리하므로 NV21 재변환도 재검출도 필요 없다.
+     * 장당 `width * height * 3` byte(1280x720이면 약 2.7MB)를 잡으므로 보관 장수는 호출자가 제한한다.
+     */
+    private val retainedFrames = mutableListOf<RetainedFrame>()
+
+    private class RetainedFrame(val input: InputImage, val face: NativeFace)
 
     /** 직전에 log로 남긴 SDK 입력 규격. 같은 규격이 이어지는 동안에는 다시 남기지 않는다. */
     private var lastInputSignature: String? = null
@@ -193,7 +209,7 @@ class AndroidFaceEngine(
                 licenseExpireDate = readLicenseExpireDate(createdSdk),
                 modelSetId = prepared.manifest.id,
                 modelDirectory = prepared.directory.absolutePath,
-                enabledExtensions = verifyEnabledExtensions(),
+                enabledExtensions = usableExtensions(),
                 timings = timings.toList(),
             )
             state = EngineState.READY
@@ -221,8 +237,62 @@ class AndroidFaceEngine(
         }
     }
 
-    override suspend fun detectFaceInSingleImage(
+    override suspend fun reconfigure(config: SdkConfig): EngineResult<EngineInfo> = operationMutex.withLock {
+        val currentSdk = requireReadySdk() ?: return@withLock notReady(EngineStage.CORE_INITIALIZE)
+        val current = activeConfig ?: return@withLock notReady(EngineStage.CORE_INITIALIZE)
+        val snapshot = config.snapshot()
+
+        SdkConfigValidator.validate(snapshot).takeIf { it.isNotEmpty() }?.let { violations ->
+            return@withLock failure(
+                EngineErrorCode.INVALID_CONFIG,
+                EngineStage.CORE_INITIALIZE,
+                violations.joinToString { "${it.field}: ${it.message}" },
+            )
+        }
+        if (snapshot.modelSetId != current.modelSetId) {
+            return@withLock failure(
+                EngineErrorCode.INVALID_CONFIG,
+                EngineStage.MODEL_PREPARE,
+                "model set이 달라 재초기화가 필요합니다: ${current.modelSetId} -> ${snapshot.modelSetId}",
+                recoveryHint = "deinitialize() 후 initialize(config)를 호출하세요.",
+            )
+        }
+
+        try {
+            if (snapshot.detection != current.detection) {
+                applyDetectionConfig(currentSdk, snapshot)?.let { return@withLock it }
+            }
+            // 이미 켠 extension은 되돌릴 수 없으므로 부족한 것만 켠다. 추론에서 무엇을 쓸지는
+            // activeConfig가 정하므로, 남아 있는 extension이 결과에 섞이지는 않는다.
+            val missing = snapshot.enabledExtensions - verifyEnabledExtensions()
+            if (missing.isNotEmpty()) {
+                enableExtensions(currentSdk, snapshot.copy(enabledExtensions = missing))
+                    ?.let { return@withLock it }
+                if (snapshot.warmupMode != WarmupMode.NONE) {
+                    warmup(currentSdk, snapshot.warmupMode)?.let { return@withLock it }
+                }
+            }
+
+            activeConfig = snapshot
+            lastFaceId = null
+            resetLivenessBuffer()
+            engineInfo = requireNotNull(engineInfo).copy(enabledExtensions = usableExtensions())
+            EngineResult.Success(requireNotNull(engineInfo))
+        } catch (error: Throwable) {
+            state = EngineState.FAILED
+            cleanupNative()
+            failure(
+                EngineErrorCode.INTERNAL,
+                EngineStage.EXTENSION_ENABLE,
+                error.message ?: "Config 재적용 중 알 수 없는 오류가 발생했습니다.",
+                cause = error,
+            )
+        }
+    }
+
+    override suspend fun detectFaceInContinuousImage(
         frame: FaceFrame,
+        retainLimit: Int,
     ): EngineResult<DetectionReport> = operationMutex.withLock {
         val currentSdk = requireReadySdk()
             ?: return@withLock notReady(EngineStage.INFERENCE)
@@ -251,11 +321,11 @@ class AndroidFaceEngine(
                     "NV21 입력을 FaceSDK InputImage로 변환하지 못했습니다.",
                 )
             val afterInput = SystemClock.elapsedRealtimeNanos()
-            val nativeFaces = currentSdk.DetectFaceInSingleImage(input)
+            val nativeFaces = currentSdk.DetectFaceInContinuousImage(input)
                 ?: return@withLock failure(
                     EngineErrorCode.INFERENCE_FAILED,
                     EngineStage.INFERENCE,
-                    "DetectFaceInSingleImage가 null을 반환했습니다.",
+                    "DetectFaceInContinuousImage가 null을 반환했습니다.",
                 )
             val afterDetect = SystemClock.elapsedRealtimeNanos()
             if (nativeFaces.last_error != NativeError.NoError) {
@@ -271,11 +341,11 @@ class AndroidFaceEngine(
                 detectMs = elapsedMs(afterInput, afterDetect),
             )
 
-            // 얼굴이 사라진 frame을 새 입력 영상의 경계로 본다. `DetectFaceInSingleImage`는 얼굴 ID를
-            // 항상 -1로 주므로 ID 변화로는 대상이 바뀌었는지 구분할 수 없다.
+            // 얼굴이 사라진 frame을 새 입력 영상의 경계로 본다.
             val nativeFaceList = nativeFaces.faces?.filterNotNull().orEmpty()
             if (nativeFaceList.isEmpty()) {
-                resetLivenessBuffer()
+                lastFaceId = null
+                clearRetainedFrames()
                 return@withLock EngineResult.Success(
                     DetectionReport(
                         faces = emptyList(),
@@ -286,6 +356,9 @@ class AndroidFaceEngine(
             }
 
             val primaryNativeFace = nativeFaceList.first()
+            // 추적 ID가 바뀌면 다른 사람이다. 앞사람의 frame이 섞인 채로 판정하지 않는다.
+            if (lastFaceId != null && lastFaceId != primaryNativeFace.id) clearRetainedFrames()
+            lastFaceId = primaryNativeFace.id
             val faces = nativeFaceList.mapNotNull(::toDetectedFace)
             val validation = faces.firstOrNull()?.let {
                 FaceValidationEvaluator.evaluate(
@@ -297,60 +370,77 @@ class AndroidFaceEngine(
                 )
             }
 
-            val landmark = when (val result = computeLandmarkConfidence(currentSdk, input, primaryNativeFace, config)) {
-                is EngineResult.Success -> result.value
+            // 단계마다 비용이 크게 다르다. 실측(1280x720, IoT 장비)은
+            // landmark 28 / mask 24 / fasQuality 298 / quality 812 / liveness 405ms였다.
+            // 이미 탈락이 확정된 frame에 남은 단계를 얹으면 안내 문구가 그만큼 늦게 바뀌어
+            // 사용자가 자세를 고칠 기회를 놓친다. 그래서 싼 단계부터 계산하고 탈락이 보이면 멈춘다.
+            //
+            // 어디서 멈출지는 [FaceResultEvaluator]에 그대로 맡긴다. 우선순위를 여기에 다시 적으면
+            // 두 곳이 어긋났을 때 "화면에는 A라고 나오는데 B 때문에 멈춘" 상태를 디버깅하게 된다.
+            var report = DetectionReport(
+                faces = faces,
+                inferenceMs = 0,
+                stages = stages,
+                validation = validation,
+            )
+            var mark = afterDetect
+            fun stamp(update: (DetectionReport, Long) -> DetectionReport) {
+                val now = SystemClock.elapsedRealtimeNanos()
+                report = update(report, elapsedMs(mark, now))
+                mark = now
+            }
+            /** 남은 단계를 건너뛴 frame. 보관본도 함께 버린다. liveness는 연속 frame을 전제로 한다. */
+            fun abandoned(): EngineResult<DetectionReport> {
+                clearRetainedFrames()
+                return EngineResult.Success(report.copy(inferenceMs = elapsedMs(started)))
+            }
+
+            when (val result = computeLandmarkConfidence(currentSdk, input, primaryNativeFace, config)) {
+                is EngineResult.Success -> stamp { r, ms ->
+                    r.copy(landmark = result.value, stages = r.stages.copy(landmarkMs = ms))
+                }
                 is EngineResult.Failure -> return@withLock result
             }
-            val afterLandmark = SystemClock.elapsedRealtimeNanos()
-            val mask = attributeExtension?.let { extension ->
+            extensionFor(SdkExtension.ATTRIBUTE, attributeExtension)?.let { extension ->
                 when (val result = checkMask(extension, input, primaryNativeFace, config)) {
-                    is EngineResult.Success -> result.value
+                    is EngineResult.Success -> stamp { r, ms ->
+                        r.copy(mask = result.value, stages = r.stages.copy(maskMs = ms))
+                    }
                     is EngineResult.Failure -> return@withLock result
                 }
             }
-            val afterMask = SystemClock.elapsedRealtimeNanos()
-            val faceQuality = featureExtension?.let { extension ->
-                when (
-                    val result = estimateFaceQuality(extension, input, primaryNativeFace, mask?.isMasked == true, config)
-                ) {
-                    is EngineResult.Success -> result.value
-                    is EngineResult.Failure -> return@withLock result
-                }
-            }
-            val afterFaceQuality = SystemClock.elapsedRealtimeNanos()
-            val antispoofingQuality = antispoofingExtension?.let { extension ->
-                when (val result = estimateAntispoofingFaceQuality(extension, input, primaryNativeFace, config)) {
-                    is EngineResult.Success -> result.value
-                    is EngineResult.Failure -> return@withLock result
-                }
-            }
-            val afterAntispoofingQuality = SystemClock.elapsedRealtimeNanos()
-            val liveness = antispoofingExtension?.let { extension ->
-                when (val result = checkLivenessFromBgrImage(extension, input, primaryNativeFace, config)) {
-                    is EngineResult.Success -> result.value
-                    is EngineResult.Failure -> return@withLock result
-                }
-            }
-            val afterLiveness = SystemClock.elapsedRealtimeNanos()
+            if (FaceResultEvaluator.evaluate(report) != FaceResultCode.OK) return@withLock abandoned()
 
+            val antispoofing = extensionFor(SdkExtension.ANTISPOOFING, antispoofingExtension)
+            antispoofing?.let { extension ->
+                when (val result = estimateAntispoofingFaceQuality(extension, input, primaryNativeFace, config)) {
+                    is EngineResult.Success -> stamp { r, ms ->
+                        r.copy(antispoofingFaceQuality = result.value, stages = r.stages.copy(antispoofingQualityMs = ms))
+                    }
+                    is EngineResult.Failure -> return@withLock result
+                }
+            }
+            if (FaceResultEvaluator.evaluate(report) != FaceResultCode.OK) return@withLock abandoned()
+
+            extensionFor(SdkExtension.FEATURE, featureExtension)?.let { extension ->
+                val masked = report.mask?.isMasked == true
+                when (val result = estimateFaceQuality(extension, input, primaryNativeFace, masked, config)) {
+                    is EngineResult.Success -> stamp { r, ms ->
+                        r.copy(faceQuality = result.value, stages = r.stages.copy(faceQualityMs = ms))
+                    }
+                    is EngineResult.Failure -> return@withLock result
+                }
+            }
+            if (FaceResultEvaluator.evaluate(report) != FaceResultCode.OK) return@withLock abandoned()
+
+            // 통과한 frame이다. liveness와 JPEG 인코딩은 여기서 하지 않고, 원본 BGR과 native Face만
+            // 들고 있다가 [finalizeRetainedFrames]에서 한 번에 처리한다. 촬영 루프에서 frame마다
+            // 400ms(liveness) + 200ms 안팎(인코딩)을 더 쓰면 "수집중" 구간이 그만큼 길어진다.
+            if (retainLimit > 0 && retainedFrames.size < retainLimit) {
+                retainedFrames += RetainedFrame(input, primaryNativeFace)
+            }
             EngineResult.Success(
-                DetectionReport(
-                    faces = faces,
-                    inferenceMs = elapsedMs(started),
-                    stages = stages.copy(
-                        landmarkMs = elapsedMs(afterDetect, afterLandmark),
-                        maskMs = elapsedMs(afterLandmark, afterMask),
-                        faceQualityMs = elapsedMs(afterMask, afterFaceQuality),
-                        antispoofingQualityMs = elapsedMs(afterFaceQuality, afterAntispoofingQuality),
-                        livenessMs = elapsedMs(afterAntispoofingQuality, afterLiveness),
-                    ),
-                    validation = validation,
-                    faceQuality = faceQuality,
-                    antispoofingFaceQuality = antispoofingQuality,
-                    landmark = landmark,
-                    mask = mask,
-                    liveness = liveness,
-                ),
+                report.copy(inferenceMs = elapsedMs(started), retainedFrames = retainedFrames.size),
             )
         } catch (error: Throwable) {
             failure(
@@ -365,8 +455,9 @@ class AndroidFaceEngine(
     /**
      * 방향 자동 보정용 검출 전용 경로.
      *
-     * `resetLivenessBuffer()`를 부르지 않는 것이 [detectFaceInSingleImage]와의 유일한 의미 차이다.
      * 보정은 촬영과 무관하게 돌아가야 하므로, 얼굴을 찾지 못해도 모아 둔 liveness frame을 버리지 않는다.
+     * 같은 이유로 [detectFaceInContinuousImage]와 달리 `DetectFaceInSingleImage`를 쓴다.
+     * 보정은 같은 frame을 네 방향으로 돌려 가며 넣으므로, 추적을 쓰면 실제 촬영의 추적 상태가 망가진다.
      */
     override suspend fun probeFaces(frame: FaceFrame): EngineResult<List<DetectedFace>> =
         operationMutex.withLock {
@@ -481,52 +572,87 @@ class AndroidFaceEngine(
         }
     }
 
-    override suspend fun captureFaceImage(
-        frame: FaceFrame,
-        box: FaceBox,
+    override suspend fun finalizeRetainedFrames(
         crop: FaceCropSpec,
-    ): EngineResult<CapturedFaceImage> = operationMutex.withLock {
+    ): EngineResult<CapturedBundle> = operationMutex.withLock {
         requireReadySdk() ?: return@withLock notReady(EngineStage.INFERENCE)
-        frame.validate()?.let {
-            return@withLock failure(EngineErrorCode.INVALID_INPUT, EngineStage.INFERENCE, "${it.field}: ${it.message}")
-        }
+        val config = activeConfig
+            ?: return@withLock failure(
+                EngineErrorCode.INVALID_STATE,
+                EngineStage.INFERENCE,
+                "READY 상태지만 Config snapshot이 없습니다.",
+            )
         validateCropSpec(crop)?.let { return@withLock it }
+        if (retainedFrames.isEmpty()) {
+            return@withLock failure(
+                EngineErrorCode.INVALID_INPUT,
+                EngineStage.INFERENCE,
+                "보관한 촬영 frame이 없습니다.",
+                recoveryHint = "detectFaceInContinuousImage에 retainLimit을 넘겨 frame을 모으세요.",
+            )
+        }
 
         try {
-            val input = createInputImage(frame)
-                ?: return@withLock failure(
-                    EngineErrorCode.INVALID_INPUT,
-                    EngineStage.INFERENCE,
-                    "NV21 입력을 FaceSDK InputImage로 변환하지 못했습니다.",
-                )
-            val source = toBitmap(input)
-                ?: return@withLock failure(
-                    EngineErrorCode.INFERENCE_FAILED,
-                    EngineStage.INFERENCE,
-                    "InputImage BGR buffer를 Bitmap으로 변환하지 못했습니다.",
-                )
-            val captured = try {
-                CapturedFaceImage(
-                    fullFrame = FaceImage(source.toJpeg(), source.width, source.height),
-                    croppedFace = cropFaceToJpeg(source, box, crop),
-                )
-            } finally {
-                source.recycle()
+            // liveness는 보관한 순서대로 넣어야 한다. `CheckLivenessFromBGRImage`가 연속 입력을
+            // 전제로 판단하므로, 직전 촬영의 buffer가 남아 있으면 먼저 비운다.
+            var liveness: LivenessCheck? = null
+            extensionFor(SdkExtension.ANTISPOOFING, antispoofingExtension)?.let { extension ->
+                resetLivenessBuffer()
+                for (retained in retainedFrames) {
+                    when (val result = checkLivenessFromBgrImage(extension, retained.input, retained.face, config)) {
+                        is EngineResult.Success -> liveness = result.value
+                        is EngineResult.Failure -> return@withLock result
+                    }
+                }
             }
-            EngineResult.Success(captured)
+
+            val frames = mutableListOf<FaceImage>()
+            var compareFace: FaceImage? = null
+            for (retained in retainedFrames) {
+                val nativeBox = retained.face.box
+                    ?: return@withLock failure(
+                        EngineErrorCode.INFERENCE_FAILED,
+                        EngineStage.INFERENCE,
+                        "보관한 frame에 얼굴 box가 없습니다.",
+                    )
+                val bitmap = toBitmap(retained.input)
+                    ?: return@withLock failure(
+                        EngineErrorCode.INFERENCE_FAILED,
+                        EngineStage.INFERENCE,
+                        "InputImage BGR buffer를 Bitmap으로 변환하지 못했습니다.",
+                    )
+                try {
+                    frames += FaceImage(bitmap.toJpeg(), bitmap.width, bitmap.height)
+                    // `image_b`는 마지막 장의 crop이어야 하므로 매번 덮어쓴다.
+                    compareFace = cropFaceToJpeg(
+                        bitmap,
+                        FaceBox(nativeBox.x, nativeBox.y, nativeBox.width, nativeBox.height),
+                        crop,
+                    )
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+            EngineResult.Success(CapturedBundle(frames, compareFace, liveness))
         } catch (error: Throwable) {
             failure(
                 EngineErrorCode.INFERENCE_FAILED,
                 EngineStage.INFERENCE,
-                error.message ?: "촬영 frame 인코딩 중 알 수 없는 오류가 발생했습니다.",
+                error.message ?: "촬영 frame 처리 중 알 수 없는 오류가 발생했습니다.",
                 cause = error,
             )
+        } finally {
+            clearRetainedFrames()
         }
     }
+
+    override suspend fun discardRetainedFrames() = operationMutex.withLock { clearRetainedFrames() }
 
     override suspend fun resetTrackState(): EngineResult<Unit> = operationMutex.withLock {
         val currentSdk = requireReadySdk() ?: return@withLock notReady(EngineStage.INFERENCE)
         val result = currentSdk.ResetTrackState()
+        lastFaceId = null
+        clearRetainedFrames()
         resetLivenessBuffer()
         if (!result.result || result.last_error != NativeError.NoError) {
             nativeFailure(
@@ -686,12 +812,25 @@ class AndroidFaceEngine(
         return null
     }
 
-    /** `IsEnabled()`로 실제 활성화 상태를 다시 확인한다. */
+    /** `IsEnabled()`로 SDK에 실제로 올라간 extension을 확인한다. [reconfigure]가 되돌리지 못하는 집합이다. */
     private fun verifyEnabledExtensions(): Set<SdkExtension> = buildSet {
         if (featureExtension?.IsEnabled()?.result == true) add(SdkExtension.FEATURE)
         if (attributeExtension?.IsEnabled()?.result == true) add(SdkExtension.ATTRIBUTE)
         if (antispoofingExtension?.IsEnabled()?.result == true) add(SdkExtension.ANTISPOOFING)
     }
+
+    /**
+     * 추론에서 실제로 호출할 extension.
+     *
+     * SDK에 올라간 것 중 현재 config가 요청한 것만 쓴다. `Disable()`이 없어 한 번 켠 extension은
+     * 남지만, Mode를 오갈 때 재초기화 없이 결과 구성을 바꾸려면 이 구분이 필요하다.
+     */
+    private fun usableExtensions(): Set<SdkExtension> =
+        verifyEnabledExtensions() intersect activeConfig?.enabledExtensions.orEmpty()
+
+    /** 현재 config가 요청하지 않은 extension은 SDK에 올라가 있어도 호출하지 않는다. */
+    private fun <T> extensionFor(extension: SdkExtension, handle: T?): T? =
+        handle?.takeIf { extension in activeConfig?.enabledExtensions.orEmpty() }
 
     private fun readLicenseExpireDate(sdk: FaceSDK): String? = runCatching {
         sdk.GetLicenseExpireDate()?.takeIf { !it.isError }?.result
@@ -854,9 +993,15 @@ class AndroidFaceEngine(
         return EngineResult.Success(LivenessCheck(livenessFrameCount, check))
     }
 
+    /** SDK가 살아 있을 때만 부를 것. 종료 후 경로는 [clearReferences]를 쓴다. */
     private fun resetLivenessBuffer() {
         livenessFrameCount = 0
         runCatching { antispoofingExtension?.ResetInputBGRLivenessChecker() }
+    }
+
+    /** 보관본을 비운다. native 자원이 아니라 Java `byte[]`이므로 참조만 놓으면 GC가 회수한다. */
+    private fun clearRetainedFrames() {
+        retainedFrames.clear()
     }
 
     // endregion
@@ -984,8 +1129,18 @@ class AndroidFaceEngine(
         clearReferences()
     }
 
+    /**
+     * 이 함수는 `Deinitialize()` 뒤에 불린다. 그래서 native를 건드리면 안 된다.
+     *
+     * `ResetInputBGRLivenessChecker()`처럼 extension을 만지면 SDK가 이미 context pool을 비운 뒤라
+     * C++에서 `std::runtime_error("There is no Context registered in context pool")`가 던져진다.
+     * 이건 Java 예외가 아니라 std::terminate로 이어지므로 `runCatching`으로 막을 수 없고
+     * 프로세스가 SIGABRT로 죽는다. 여기서는 Kotlin 쪽 상태만 비운다.
+     */
     private fun clearReferences() {
-        resetLivenessBuffer()
+        livenessFrameCount = 0
+        lastFaceId = null
+        clearRetainedFrames()
         sdk = null
         featureExtension = null
         attributeExtension = null
