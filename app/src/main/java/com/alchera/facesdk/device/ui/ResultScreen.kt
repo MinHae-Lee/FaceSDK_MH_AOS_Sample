@@ -116,9 +116,9 @@ private fun faceMatchText(state: DeviceSampleUiState): String {
             match.distance,
             match.threshold,
             match.confidence * 100,
-            if (match.isMatch) "동일인" else "다른 사람",
+            if (match.isMatch) "PASS" else "FAIL",
         )
-        state.referenceFaceJpeg == null -> "N/A · 기준 사진이 없습니다"
+        state.referenceFaceJpeg == null -> "N/A · 기준 사진이F 없습니다"
         else -> "N/A · FEATURE extension이 꺼져 있습니다"
     }
 }

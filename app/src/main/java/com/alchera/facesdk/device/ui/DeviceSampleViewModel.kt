@@ -81,22 +81,55 @@ class DeviceSampleViewModel(
     private var referenceFeature: FaceFeature? = null
     private val fileNameTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
+    init {
+        // 시작 화면을 읽는 동안 SDK를 미리 올린다. 이 장비에서 init은 6초가 넘고 그 대부분이
+        // extension model 로딩이라, 버튼을 누른 뒤에 시작하면 그 시간을 사용자가 그대로 기다린다.
+        // 미리 올려 두면 대개 누르는 즉시 다음 화면으로 넘어간다.
+        preloadEngine()
+    }
+
     /** API 28 이하에서 앨범 저장 전에 요청해야 하는 권한. 그 이상에서는 null. */
     val galleryPermission: String? get() = gallery.requiredPermission
 
     fun hasGalleryPermission(): Boolean = gallery.hasPermission()
 
+    /**
+     * 화면 이동 없이 SDK만 준비한다.
+     *
+     * Client Mode 구성으로 올린다. Server Mode는 extension이 부분집합이라 이 구성에서
+     * 빼기만 하면 되고, SDK에 `Disable()`이 없어 어차피 켠 extension은 되돌릴 수 없다.
+     */
+    private fun preloadEngine() {
+        if (owner.state == EngineState.READY) return
+        initialize(baseConfig())
+    }
+
+    /**
+     * 준비가 끝났으면 바로 넘어가고, 아직이면 이동 요청만 남긴다.
+     *
+     * preload가 도는 중에 눌렀을 때 아무 반응이 없으면 사용자는 버튼이 고장 났다고 생각한다.
+     * [DeviceSampleUiState.pendingStep]에 목적지를 적어 두면 준비가 끝나는 즉시 이동한다.
+     */
     fun startJourney() {
         val config = baseConfig()
         if (_uiState.value.engineState == EngineState.READY && _uiState.value.activeConfig == config) {
             _uiState.update { it.copy(step = SampleStep.REFERENCE) }
         } else {
-            initialize(config, SampleStep.REFERENCE)
+            requestStep(SampleStep.REFERENCE)
+            initialize(config)
         }
     }
 
+    private fun requestStep(step: SampleStep, mode: SampleMode? = null) = _uiState.update {
+        it.copy(pendingStep = step, mode = mode ?: it.mode)
+    }
+
+    /**
+     * 화면 이동은 preload가 아니라 사용자가 요청한 전환이 진행 중일 때만 막는다.
+     * preload는 배경 작업이므로 이걸로 화면을 잠그면 app을 켠 직후 몇 초 동안 아무것도 못 누른다.
+     */
     fun openSettings() {
-        if (!_uiState.value.isInitializing) _uiState.update { it.copy(step = SampleStep.SETTINGS) }
+        if (!_uiState.value.isAwaitingEngine) _uiState.update { it.copy(step = SampleStep.SETTINGS) }
     }
 
     fun goToStart() {
@@ -177,14 +210,15 @@ class DeviceSampleViewModel(
             _uiState.update { it.copy(mode = mode) }
             enterCapture()
         } else {
-            initialize(config, SampleStep.CAPTURE, mode)
+            requestStep(SampleStep.CAPTURE, mode)
+            initialize(config)
         }
     }
 
     fun retryCapture() = enterCapture()
 
     fun navigateBack() {
-        if (_uiState.value.isInitializing) return
+        if (_uiState.value.isAwaitingEngine) return
         _uiState.update { state ->
             state.copy(
                 step = when (state.step) {
@@ -701,11 +735,13 @@ class DeviceSampleViewModel(
         return owner.initialize(config, observer)
     }
 
-    private fun initialize(
-        config: SdkConfig,
-        nextStep: SampleStep,
-        selectedMode: SampleMode? = null,
-    ) {
+    /**
+     * SDK를 준비한다. 이동할 화면은 [DeviceSampleUiState.pendingStep]이 정한다.
+     *
+     * 이동 요청이 없으면(preload) 준비만 하고 화면은 그대로 둔다. 요청이 이미 들어와 있거나
+     * 준비 도중에 들어오면 끝나는 즉시 그 화면으로 넘어간다.
+     */
+    private fun initialize(config: SdkConfig) {
         if (_uiState.value.isInitializing) return
         clearCapture()
         _uiState.update {
@@ -715,7 +751,6 @@ class DeviceSampleViewModel(
                 progress = emptyList(),
                 report = null,
                 resultCode = null,
-                mode = selectedMode ?: it.mode,
                 lastLiveness = null,
                 server = ServerVerification(),
                 capturedFrameCount = 0,
@@ -737,21 +772,30 @@ class DeviceSampleViewModel(
                             " extensions=${result.value.enabledExtensions.joinToString("+")}" +
                             " detection=${config.detection}",
                     )
-                    _uiState.update {
+                    val state = _uiState.updateAndGet {
                         it.copy(
                             isInitializing = false,
                             engineState = EngineState.READY,
                             engineInfo = result.value,
                             activeConfig = config,
-                            step = nextStep,
+                            step = it.pendingStep ?: it.step,
+                            pendingStep = null,
                             error = null,
                         )
                     }
+                    // 촬영 화면은 진입할 때 해야 하는 준비가 따로 있다. Mode 선택으로 들어온 경우에만 해당한다.
+                    if (state.step == SampleStep.CAPTURE) enterCapture()
                 }
                 is EngineResult.Failure -> {
                     logWarn("init 실패 [${result.error.code}] ${result.error.message}", result.error.cause)
+                    // 요청을 지워야 사용자가 다시 눌러 재시도할 수 있다.
                     _uiState.update {
-                        it.copy(isInitializing = false, engineState = owner.state, error = result.error)
+                        it.copy(
+                            isInitializing = false,
+                            engineState = owner.state,
+                            pendingStep = null,
+                            error = result.error,
+                        )
                     }
                 }
             }

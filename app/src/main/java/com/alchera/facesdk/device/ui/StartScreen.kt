@@ -74,14 +74,16 @@ internal fun StartScreen(state: DeviceSampleUiState, viewModel: DeviceSampleView
                 CompactError(it)
                 Spacer(Modifier.height(12.dp))
             }
+            // preload 중에도 누를 수 있어야 한다. 버튼을 잠그면 준비가 끝날 때까지 아무것도 못 하고,
+            // 눌러 두면 끝나는 즉시 넘어간다. 대기 표시는 실제로 기다리는 중일 때만 낸다.
             Button(
                 onClick = viewModel::startJourney,
-                enabled = !state.isInitializing,
+                enabled = !state.isAwaitingEngine,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),
             ) {
-                if (state.isInitializing) {
+                if (state.isAwaitingEngine) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
                     Text("SDK 준비 중…")
