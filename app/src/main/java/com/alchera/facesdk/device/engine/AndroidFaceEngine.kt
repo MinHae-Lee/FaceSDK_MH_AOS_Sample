@@ -1,14 +1,10 @@
 package com.alchera.facesdk.device.engine
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Rect
 import android.os.SystemClock
 import com.alchera.facesdk.device.core.CapturedBundle
 import com.alchera.facesdk.device.core.DetectedFace
 import com.alchera.facesdk.device.core.DetectionReport
-import com.alchera.facesdk.device.core.EngineError
 import com.alchera.facesdk.device.core.EngineErrorCode
 import com.alchera.facesdk.device.core.EngineInfo
 import com.alchera.facesdk.device.core.EngineObserver
@@ -21,10 +17,8 @@ import com.alchera.facesdk.device.core.FaceCropSpec
 import com.alchera.facesdk.device.core.FaceEngine
 import com.alchera.facesdk.device.core.FaceFrame
 import com.alchera.facesdk.device.core.FaceImage
-import com.alchera.facesdk.device.core.FacePose
 import com.alchera.facesdk.device.core.FaceResultCode
 import com.alchera.facesdk.device.core.FaceResultEvaluator
-import com.alchera.facesdk.device.core.FaceSdkError
 import com.alchera.facesdk.device.core.FaceSdkLimits
 import com.alchera.facesdk.device.core.FaceValidationEvaluator
 import com.alchera.facesdk.device.core.InferenceStages
@@ -39,7 +33,6 @@ import com.alchera.facesdk.device.core.ThresholdCheck
 import com.alchera.facesdk.device.core.WarmupMode
 import com.alchera.facesdk.device.core.effectiveValidationRules
 import com.alchera.facesdk.device.diagnostics.logInfo
-import com.alchera.facesdk.device.diagnostics.logWarn
 import com.alchera.facesdk.device.model.ModelStore
 import com.alchera.facesdk.device.model.PreparedModel
 import com.alcherainc.facesdk.AntispoofingExtension
@@ -49,15 +42,17 @@ import com.alcherainc.facesdk.FeatureExtension
 import com.alcherainc.facesdk.error.Error as NativeError
 import com.alcherainc.facesdk.type.Face as NativeFace
 import com.alcherainc.facesdk.type.InputImage
-import java.io.ByteArrayOutputStream
-import kotlin.math.roundToInt
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * `AlcheraFaceSDK.jar`(FaceSDK 1.16.4 API)을 감싼 [FaceEngine] 구현.
+ * `AlcheraFaceSDK.jar`을 감싼 [FaceEngine] 구현.
  *
- * SDK 함수 호출 순서와 `last_error` 확인 규칙은 Alchera FaceSDK Developer Guide를 따른다.
+ * 함수 호출 순서와 `last_error` 확인 규칙은 Alchera FaceSDK Developer Guide v1.16.4를 따른다.
+ * 실제로 동작하는 native SDK와 model의 version은 문서가 아니라 런타임 값을 봐야 한다.
+ * `GetSDKVersion()`은 [EngineInfo.sdkVersion]으로, model package는
+ * `facesdk-model-manifest.properties`의 `sdk.version`으로 드러난다.
+ *
  * 같은 SDK instance에 대한 native 호출은 [operationMutex]로 직렬화한다.
  */
 class AndroidFaceEngine(
@@ -238,8 +233,8 @@ class AndroidFaceEngine(
     }
 
     override suspend fun reconfigure(config: SdkConfig): EngineResult<EngineInfo> = operationMutex.withLock {
-        val currentSdk = requireReadySdk() ?: return@withLock notReady(EngineStage.CORE_INITIALIZE)
-        val current = activeConfig ?: return@withLock notReady(EngineStage.CORE_INITIALIZE)
+        val currentSdk = requireReadySdk() ?: return@withLock notReady(EngineStage.CORE_INITIALIZE, state)
+        val current = activeConfig ?: return@withLock notReady(EngineStage.CORE_INITIALIZE, state)
         val snapshot = config.snapshot()
 
         SdkConfigValidator.validate(snapshot).takeIf { it.isNotEmpty() }?.let { violations ->
@@ -295,7 +290,7 @@ class AndroidFaceEngine(
         retainLimit: Int,
     ): EngineResult<DetectionReport> = operationMutex.withLock {
         val currentSdk = requireReadySdk()
-            ?: return@withLock notReady(EngineStage.INFERENCE)
+            ?: return@withLock notReady(EngineStage.INFERENCE, state)
         val config = activeConfig
             ?: return@withLock failure(
                 EngineErrorCode.INVALID_STATE,
@@ -462,7 +457,7 @@ class AndroidFaceEngine(
     override suspend fun probeFaces(frame: FaceFrame): EngineResult<List<DetectedFace>> =
         operationMutex.withLock {
             val currentSdk = requireReadySdk()
-                ?: return@withLock notReady(EngineStage.INFERENCE)
+                ?: return@withLock notReady(EngineStage.INFERENCE, state)
             frame.validate()?.let {
                 return@withLock failure(
                     EngineErrorCode.INVALID_INPUT,
@@ -508,7 +503,7 @@ class AndroidFaceEngine(
         crop: FaceCropSpec,
     ): EngineResult<SingleImageReport> = operationMutex.withLock {
         val currentSdk = requireReadySdk()
-            ?: return@withLock notReady(EngineStage.INFERENCE)
+            ?: return@withLock notReady(EngineStage.INFERENCE, state)
         if (jpeg.isEmpty()) {
             return@withLock failure(EngineErrorCode.INVALID_INPUT, EngineStage.INFERENCE, "jpeg가 비어 있습니다.")
         }
@@ -575,7 +570,7 @@ class AndroidFaceEngine(
     override suspend fun finalizeRetainedFrames(
         crop: FaceCropSpec,
     ): EngineResult<CapturedBundle> = operationMutex.withLock {
-        requireReadySdk() ?: return@withLock notReady(EngineStage.INFERENCE)
+        requireReadySdk() ?: return@withLock notReady(EngineStage.INFERENCE, state)
         val config = activeConfig
             ?: return@withLock failure(
                 EngineErrorCode.INVALID_STATE,
@@ -649,7 +644,7 @@ class AndroidFaceEngine(
     override suspend fun discardRetainedFrames() = operationMutex.withLock { clearRetainedFrames() }
 
     override suspend fun resetTrackState(): EngineResult<Unit> = operationMutex.withLock {
-        val currentSdk = requireReadySdk() ?: return@withLock notReady(EngineStage.INFERENCE)
+        val currentSdk = requireReadySdk() ?: return@withLock notReady(EngineStage.INFERENCE, state)
         val result = currentSdk.ResetTrackState()
         lastFaceId = null
         clearRetainedFrames()
@@ -1033,96 +1028,11 @@ class AndroidFaceEngine(
         return input
     }
 
-    /** `InputImage.bgr_image_buffer`(BGR 3채널)를 ARGB_8888 [Bitmap]으로 변환한다. */
-    private fun toBitmap(input: InputImage): Bitmap? {
-        val bgr = input.bgr_image_buffer ?: return null
-        val pixelCount = input.width.toLong() * input.height.toLong()
-        if (input.width <= 0 || input.height <= 0 || pixelCount > Int.MAX_VALUE || bgr.size < pixelCount * 3L) {
-            return null
-        }
-        val argb = IntArray(pixelCount.toInt())
-        var sourceIndex = 0
-        for (index in argb.indices) {
-            val blue = bgr[sourceIndex].toInt() and 0xFF
-            val green = bgr[sourceIndex + 1].toInt() and 0xFF
-            val red = bgr[sourceIndex + 2].toInt() and 0xFF
-            argb[index] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
-            sourceIndex += 3
-        }
-        return Bitmap.createBitmap(argb, input.width, input.height, Bitmap.Config.ARGB_8888)
-    }
-
-    /** 기존 AAR의 `ALCImageUtil.croppedFace(bitmap, face, ratio, resizeWidth)`와 동일한 계산. */
-    private fun cropFaceToJpeg(source: Bitmap, box: FaceBox, crop: FaceCropSpec): FaceImage {
-        val expandedWidth = (box.width * (1f + crop.marginRatio * 2f))
-            .roundToInt().coerceIn(1, source.width)
-        val expandedHeight = (box.height * (1f + crop.marginRatio * 2f))
-            .roundToInt().coerceIn(1, source.height)
-        val startX = (box.x - (expandedWidth - box.width) / 2f)
-            .roundToInt().coerceIn(0, source.width - expandedWidth)
-        val startY = (box.y - (expandedHeight - box.height) / 2f)
-            .roundToInt().coerceIn(0, source.height - expandedHeight)
-        val outputHeight = (crop.resizeWidth * expandedHeight.toFloat() / expandedWidth)
-            .roundToInt().coerceAtLeast(1)
-
-        var cropped: Bitmap? = null
-        var resized: Bitmap? = null
-        return try {
-            cropped = Bitmap.createBitmap(expandedWidth, expandedHeight, Bitmap.Config.ARGB_8888)
-            Canvas(cropped).drawBitmap(
-                source,
-                Rect(startX, startY, startX + expandedWidth, startY + expandedHeight),
-                Rect(0, 0, expandedWidth, expandedHeight),
-                null,
-            )
-            resized = Bitmap.createScaledBitmap(cropped, crop.resizeWidth, outputHeight, true)
-            FaceImage(resized.toJpeg(), crop.resizeWidth, outputHeight)
-        } finally {
-            if (resized != null && resized !== cropped) resized.recycle()
-            cropped?.recycle()
-        }
-    }
-
-    private fun Bitmap.toJpeg(): ByteArray = ByteArrayOutputStream().use { stream ->
-        check(compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)) { "JPEG 압축에 실패했습니다." }
-        stream.toByteArray()
-    }
-
     // endregion
 
     // region 공통 helper
 
     private fun requireReadySdk(): FaceSDK? = sdk.takeIf { state == EngineState.READY }
-
-    private fun notReady(stage: EngineStage): EngineResult.Failure = failure(
-        EngineErrorCode.INVALID_STATE,
-        stage,
-        "READY 상태에서만 호출할 수 있습니다. 현재 상태=$state",
-        recoveryHint = "initialize(config)를 먼저 호출하세요.",
-    )
-
-    private fun validateCropSpec(crop: FaceCropSpec): EngineResult.Failure? {
-        val valid = crop.resizeWidth in 1..2048 && crop.marginRatio.isFinite() && crop.marginRatio in 0f..2f
-        return if (valid) {
-            null
-        } else {
-            failure(
-                EngineErrorCode.INVALID_INPUT,
-                EngineStage.INFERENCE,
-                "FaceCropSpec의 resizeWidth(1~2048)와 marginRatio(0.0~2.0)를 확인하세요.",
-            )
-        }
-    }
-
-    private fun toDetectedFace(face: NativeFace): DetectedFace? {
-        val box = face.box ?: return null
-        val pose = face.pose ?: return null
-        return DetectedFace(
-            id = face.id,
-            box = FaceBox(box.x, box.y, box.width, box.height),
-            pose = FacePose(pose.yaw_degree, pose.pitch_degree, pose.roll_degree),
-        )
-    }
 
     private fun cleanupNative() {
         runCatching { sdk?.Deinitialize() }
@@ -1150,63 +1060,6 @@ class AndroidFaceEngine(
         lastInputSignature = null
     }
 
-    private fun extensionFailure(message: String, error: NativeError? = null) = nativeFailure(
-        EngineErrorCode.EXTENSION_ENABLE_FAILED,
-        EngineStage.EXTENSION_ENABLE,
-        message,
-        error,
-    )
-
-    private fun warmupFailure(message: String, error: NativeError? = null) = nativeFailure(
-        EngineErrorCode.WARMUP_FAILED,
-        EngineStage.WARMUP,
-        message,
-        error,
-    )
-
-    private fun nativeFailure(
-        code: EngineErrorCode,
-        stage: EngineStage,
-        message: String,
-        nativeError: NativeError?,
-    ): EngineResult.Failure = failure(
-        code = code,
-        stage = stage,
-        message = message,
-        recoveryHint = "model/license와 Enable한 extension 구성을 확인하세요.",
-        nativeError = FaceSdkError.fromSdkName(nativeError?.name),
-    )
-
-    private fun failure(
-        code: EngineErrorCode,
-        stage: EngineStage,
-        message: String,
-        recoveryHint: String? = null,
-        nativeError: FaceSdkError? = null,
-        cause: Throwable? = null,
-    ): EngineResult.Failure = EngineResult.Failure(
-        EngineError(code, stage, message, recoveryHint, nativeError, cause),
-    )
-
-    private inline fun <T> timed(
-        stage: EngineStage,
-        timings: MutableList<StageTiming>,
-        block: () -> T,
-    ): T {
-        val started = SystemClock.elapsedRealtimeNanos()
-        return try {
-            block()
-        } finally {
-            timings += StageTiming(stage, elapsedMs(started))
-        }
-    }
-
-    private fun elapsedMs(startedNanos: Long): Long =
-        elapsedMs(startedNanos, SystemClock.elapsedRealtimeNanos())
-
-    private fun elapsedMs(startedNanos: Long, endedNanos: Long): Long =
-        (endedNanos - startedNanos) / 1_000_000L
-
     private fun EngineObserver.progress(
         state: EngineState,
         stage: EngineStage,
@@ -1214,24 +1067,9 @@ class AndroidFaceEngine(
         elapsedMs: Long? = null,
     ) = onProgress(EngineProgress(state, stage, message, elapsedMs))
 
-    private fun stageFor(state: EngineState): EngineStage = when (state) {
-        EngineState.PREPARING_MODEL -> EngineStage.MODEL_PREPARE
-        EngineState.INITIALIZING_CORE -> EngineStage.CORE_INITIALIZE
-        EngineState.ENABLING_EXTENSIONS -> EngineStage.EXTENSION_ENABLE
-        EngineState.WARMING_UP -> EngineStage.WARMUP
-        EngineState.DEINITIALIZED -> EngineStage.DEINITIALIZE
-        else -> EngineStage.CORE_INITIALIZE
-    }
-
     // endregion
 
     private companion object {
         const val WARMUP_ASSET = "warmup/min_face.jpg"
-
-        /**
-         * Lite Guide의 모든 서버 전송 예제가 `compress(Bitmap.CompressFormat.JPEG, 100, baos)`를
-         * 사용하므로 동일하게 맞춘다.
-         */
-        const val JPEG_QUALITY = 100
     }
 }

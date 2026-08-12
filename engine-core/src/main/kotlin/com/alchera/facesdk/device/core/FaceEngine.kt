@@ -187,9 +187,6 @@ object FaceSdkLimits {
      * 사용 시 최소 4회 이상 호출하여야 유효한 값을 얻을 수 있다."
      */
     const val REQUIRED_BGR_LIVENESS_FRAMES = 4
-
-    /** `AlignFaceImage`가 생성하는 정렬 얼굴 영상의 고정 크기(폭 112, 높이 112). */
-    const val ALIGNED_FACE_IMAGE_SIZE = 112
 }
 
 /**

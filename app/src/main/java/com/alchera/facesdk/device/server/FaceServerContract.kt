@@ -60,20 +60,6 @@ object ServerReturnCode {
     private const val BAD_ENVIRONMENT_MESSAGE =
         "촬영 환경이 좋지 않습니다.\n역광환경을 벗어나주시거나 얼굴이 머리카락 등에 의해 가려졌는지 확인해주세요."
 
-    /** `image_a`(기준 사진)에서 발생한 실패 코드. */
-    val COMPARE_IMAGE_A_FAIL_CODES = listOf("FAIL-A000")
-
-    /** `image_b`(촬영 셀피)에서 발생한 실패 코드. */
-    val COMPARE_IMAGE_B_FAIL_CODES = listOf(
-        "FAIL-B000",
-        "FAIL-B001",
-        "FAIL-B002",
-        "FAIL-B003",
-        "FAIL-B004",
-        "FAIL-B005",
-        "FAIL-B006",
-    )
-
     fun isSuccess(returnCode: String?): Boolean =
         returnCode.equals(FaceServerContract.SUCCESS_RETURN_CODE, ignoreCase = true)
 

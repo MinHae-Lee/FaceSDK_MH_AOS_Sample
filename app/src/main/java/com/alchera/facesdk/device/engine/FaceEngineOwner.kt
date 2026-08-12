@@ -63,13 +63,4 @@ class FaceEngineOwner(
     suspend fun resetTrackState(): EngineResult<Unit> = engine.resetTrackState()
 
     suspend fun deinitialize(): EngineResult<Unit> = ownerMutex.withLock { engine.deinitialize() }
-
-    fun notReadyFailure(): EngineResult.Failure = EngineResult.Failure(
-        EngineError(
-            EngineErrorCode.INVALID_STATE,
-            EngineStage.INFERENCE,
-            "SDK가 READY 상태가 아닙니다. 현재 상태=${engine.state}",
-            "initialize(config)를 먼저 호출하세요.",
-        ),
-    )
 }

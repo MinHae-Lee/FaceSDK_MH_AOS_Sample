@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -101,6 +103,51 @@ tasks.named("preBuild") {
     dependsOn(validateFaceSdkDistribution)
 }
 
+// R8 full mode(AGP 8 기본값)는 generic signature로만 참조되는 type을 도달 불가로 판단한다.
+// Face Server 응답 DTO는 Retrofit의 `Response<T>`에만 등장하므로, keep 규칙이 없으면
+// class가 통째로 사라지고 Server Mode가 release build에서만 조용히 깨진다.
+// debug build로는 재현되지 않으므로 packaging된 dex를 직접 확인한다.
+val verifyReleaseJsonKeys by tasks.registering {
+    val contract = layout.projectDirectory.file(
+        "src/main/java/com/alchera/facesdk/device/server/FaceServerContract.kt",
+    ).asFile
+    val apkDirectory = layout.buildDirectory.dir("outputs/apk/release")
+    inputs.file(contract)
+    inputs.dir(apkDirectory)
+    doLast {
+        val expectedKeys = Regex("""@SerializedName\("([^"]+)"\)""")
+            .findAll(contract.readText())
+            .map { it.groupValues[1] }
+            .toSortedSet()
+        check(expectedKeys.isNotEmpty()) { "@SerializedName을 찾지 못했습니다: $contract" }
+
+        val apks = apkDirectory.get().asFile.listFiles { file -> file.extension == "apk" }.orEmpty()
+        check(apks.isNotEmpty()) { "검사할 release APK가 없습니다." }
+        apks.forEach { apk ->
+            // dex의 string table은 길이 prefix가 붙은 UTF-8이므로 byte를 그대로 훑는다.
+            val dex = ZipFile(apk).use { zip ->
+                zip.entries().toList()
+                    .filter { it.name.startsWith("classes") && it.name.endsWith(".dex") }
+                    .joinToString("") { entry ->
+                        zip.getInputStream(entry).use { it.readBytes().toString(Charsets.ISO_8859_1) }
+                    }
+            }
+            val missing = expectedKeys.filterNot { dex.contains(it) }
+            check(missing.isEmpty()) {
+                "R8이 Face Server DTO를 제거했습니다. ${apk.name}에 JSON key가 없습니다: $missing\n" +
+                    "proguard-rules.pro의 @SerializedName keep 규칙을 확인하세요."
+            }
+        }
+    }
+}
+
+// assembleRelease는 AGP가 evaluate 이후에 등록하므로 설정 시점에는 아직 없다.
+afterEvaluate {
+    tasks.named("assembleRelease") {
+        finalizedBy(verifyReleaseJsonKeys)
+    }
+}
+
 // ModelManifestTest가 assets를 직접 읽으므로, model package나 manifest만 바뀌어도 test를 다시 돌려야 한다.
 // 선언하지 않으면 Gradle이 test task를 UP-TO-DATE로 건너뛰어 등재 누락을 놓친다.
 tasks.withType<Test>().configureEach {
@@ -132,7 +179,6 @@ dependencies {
     implementation("com.squareup.retrofit2:retrofit:$retrofitVersion")
     implementation("com.squareup.retrofit2:converter-gson:$retrofitVersion")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
 
     // CameraX 1.5 camera-view transitively raises minSdk to 23. Keep 1.4.x so
     // the device sample remains usable on API 21/22 hardware.
