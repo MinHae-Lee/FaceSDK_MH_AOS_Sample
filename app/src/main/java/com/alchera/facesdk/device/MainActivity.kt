@@ -10,12 +10,14 @@ import androidx.activity.viewModels
 import com.alchera.facesdk.device.ui.DeviceSampleScreen
 import com.alchera.facesdk.device.ui.DeviceSampleViewModel
 import com.alchera.facesdk.device.ui.DeviceSampleViewModelFactory
+import com.alchera.facesdk.device.settings.DeviceSettingsStore
+import com.alchera.facesdk.device.storage.CapturedImageGallery
 import com.alchera.facesdk.device.ui.FaceSdkDeviceTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: DeviceSampleViewModel by viewModels {
         val app = application as DeviceSampleApp
-        DeviceSampleViewModelFactory(app.engineOwner)
+        DeviceSampleViewModelFactory(app.engineOwner, CapturedImageGallery(app), DeviceSettingsStore(app))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
