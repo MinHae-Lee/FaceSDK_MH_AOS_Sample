@@ -1,7 +1,7 @@
 package com.alchera.facesdk.device.engine
 
 import android.content.Context
-import com.alchera.facesdk.device.core.CapturedFaceImage
+import com.alchera.facesdk.device.core.CapturedBundle
 import com.alchera.facesdk.device.core.DetectedFace
 import com.alchera.facesdk.device.core.DetectionReport
 import com.alchera.facesdk.device.core.EngineError
@@ -41,8 +41,11 @@ class FaceEngineOwner(
             engine.initialize(config, observer)
         }
 
-    suspend fun detectFaceInSingleImage(frame: FaceFrame): EngineResult<DetectionReport> =
-        engine.detectFaceInSingleImage(frame)
+    suspend fun reconfigure(config: SdkConfig): EngineResult<EngineInfo> =
+        ownerMutex.withLock { engine.reconfigure(config) }
+
+    suspend fun detectFaceInContinuousImage(frame: FaceFrame, retainLimit: Int): EngineResult<DetectionReport> =
+        engine.detectFaceInContinuousImage(frame, retainLimit)
 
     suspend fun probeFaces(frame: FaceFrame): EngineResult<List<DetectedFace>> = engine.probeFaces(frame)
 
@@ -51,11 +54,11 @@ class FaceEngineOwner(
         crop: FaceCropSpec = FaceCropSpec.REFERENCE,
     ): EngineResult<SingleImageReport> = engine.detectFaceInSingleImage(jpeg, crop)
 
-    suspend fun captureFaceImage(
-        frame: FaceFrame,
-        box: FaceBox,
+    suspend fun finalizeRetainedFrames(
         crop: FaceCropSpec = FaceCropSpec.SELFIE,
-    ): EngineResult<CapturedFaceImage> = engine.captureFaceImage(frame, box, crop)
+    ): EngineResult<CapturedBundle> = engine.finalizeRetainedFrames(crop)
+
+    suspend fun discardRetainedFrames() = engine.discardRetainedFrames()
 
     suspend fun resetTrackState(): EngineResult<Unit> = engine.resetTrackState()
 

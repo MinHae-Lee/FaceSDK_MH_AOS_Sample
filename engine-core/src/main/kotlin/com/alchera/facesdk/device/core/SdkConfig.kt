@@ -101,7 +101,7 @@ data class DetectionConfig(
  *
  * | 필드 | `ALCFaceSDK` 필드 | Range | Default |
  * |---|---|---|---|
- * | [livenessThreshold] | `livenessThreshold` | 0.0~1.0 | 0.9684 |
+ * | [livenessThreshold] | `livenessThreshold` | 0.0~1.0 | 0.8808 |
  * | [faceQualityThreshold] | `imageQualityThreshold` | 0.0~100.0 | 63.96 |
  * | [antispoofingFaceQualityThreshold] | `antispoofingFaceQualityThreshold` | 0.0~1.0 | 0.5648 |
  * | [faceMaskThreshold] | `maskThreshold` | 0.0~1.0 | 0.5 |
@@ -115,11 +115,13 @@ data class PolicyConfig(
     val validationProfile: ValidationProfile = ValidationProfile.GENERAL,
     val customValidationRules: FaceValidationRules = GENERAL_VALIDATION_RULES,
     /**
-     * `ALCFaceSDK.livenessThreshold`의 하드코딩 기본값은 `0.8808f`(주석: "14.7-rc0 기준 적용")이지만,
-     * Lite Guide v1.3.1 표와 이 sample이 동봉한 모델 기준값은 `0.9684f`다.
-     * 모델을 교체할 때 반드시 함께 확인해야 하는 값이다.
+     * on-device liveness(Client Mode) 전용 기준값. `ALCFaceSDK.livenessThreshold`와 같은 `0.8808f`다.
+     *
+     * Server Mode에는 쓰이지 않는다. Face Server는 다른 모델로 판정하므로 기준값도 다르고,
+     * 응답의 `threshold_info.auto_approve.min`과 `is_live`를 그대로 사용한다.
+     * 앱이 임의의 값으로 서버 판정을 다시 매기면 서버와 결론이 갈릴 수 있다.
      */
-    val livenessThreshold: Float = 0.9684f,
+    val livenessThreshold: Float = 0.8808f,
     val faceQualityThreshold: Float = 63.96f,
     val antispoofingFaceQualityThreshold: Float = 0.5648f,
     val faceMaskThreshold: Float = 0.5f,
