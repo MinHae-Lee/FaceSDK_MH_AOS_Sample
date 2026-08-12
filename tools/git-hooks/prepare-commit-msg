@@ -17,6 +17,17 @@ set -eu
 message_file="$1"
 message_source="${2-}"
 
+# 도구가 붙이는 `Co-authored-by` trailer를 지운다.
+#
+# GitHub은 이 줄을 보고 커밋과 PR 화면에 사람 아바타를 하나 더 그린다. 저장소에 그런
+# 계정이 있는 것으로 오해하게 만든다. 사람이 매번 지우는 것을 기억할 수 없으므로
+# 커밋 시점에 자동으로 없앤다. trailer만 지우고 본문은 건드리지 않는다.
+#
+# 아래의 어떤 조건보다 먼저 실행한다. 이슈 키와 무관하게 모든 커밋에 적용해야 한다.
+strip_file="$message_file.strip"
+grep -v -i '^Co-authored-by:' "$message_file" > "$strip_file" || true
+mv "$strip_file" "$message_file"
+
 # merge와 squash의 메시지는 git이 만든 것이라 손대지 않는다. 여러 커밋을 합친
 # 결과이므로 어느 이슈의 것인지 여기서 정할 수 없다.
 case "$message_source" in
