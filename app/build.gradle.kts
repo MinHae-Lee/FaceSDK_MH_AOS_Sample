@@ -7,13 +7,22 @@ plugins {
 }
 
 val faceSdkJar = layout.projectDirectory.file("lib/AlcheraFaceSDK.jar")
+// COUNTER 슬롯 라이선스 빌드: 활성화(ReadCounterFile)에 LicenseActivator가 필요하다.
+// COUNTER 배포본은 arm64-v8a .so만 제공한다.
+val licenseActivatorJars = listOf(
+    layout.projectDirectory.file("lib/LicenseActivator.jar"),
+    layout.projectDirectory.file("lib/commons-codec-1.15.jar"),
+)
 val requiredFaceSdkFiles = listOf(
     faceSdkJar.asFile,
-    layout.projectDirectory.file("lib/armeabi-v7a/libAlcheraFaceSDK.so").asFile,
-    layout.projectDirectory.file("lib/armeabi-v7a/libAlcheraFaceSDKJava.so").asFile,
+    *licenseActivatorJars.map { it.asFile }.toTypedArray(),
     layout.projectDirectory.file("lib/arm64-v8a/libAlcheraFaceSDK.so").asFile,
     layout.projectDirectory.file("lib/arm64-v8a/libAlcheraFaceSDKJava.so").asFile,
-    layout.projectDirectory.file("src/main/assets/facesdk-model-manifest.properties").asFile,
+    layout.projectDirectory.file("lib/arm64-v8a/libLicenseActivator.so").asFile,
+    layout.projectDirectory.file("lib/arm64-v8a/libLicenseActivatorJava.so").asFile,
+    // 라이선스 파일은 고객·발급 회차마다 바뀐다. 이름만 고정이므로 있는지만 본다.
+    layout.projectDirectory.file("src/main/assets/bin/license.cer").asFile,
+    layout.projectDirectory.file("src/main/assets/bin/1").asFile,
     layout.projectDirectory.file("src/main/assets/warmup/min_face.jpg").asFile,
 )
 
@@ -50,7 +59,7 @@ android {
         abi {
             isEnable = true
             reset()
-            include("armeabi-v7a", "arm64-v8a")
+            include("arm64-v8a")
             isUniversalApk = false
         }
     }
@@ -112,8 +121,13 @@ val verifyReleaseJsonKeys by tasks.registering {
         "src/main/java/com/alchera/facesdk/device/server/FaceServerContract.kt",
     ).asFile
     val apkDirectory = layout.buildDirectory.dir("outputs/apk/release")
+    // Android APK Release Mode
     inputs.file(contract)
-    inputs.dir(apkDirectory)
+    inputs.files(
+        fileTree(apkDirectory.get().asFile) {
+            include("*.apk")
+        },
+    ).withPropertyName("releaseApks")
     doLast {
         val expectedKeys = Regex("""@SerializedName\("([^"]+)"\)""")
             .findAll(contract.readText())
@@ -148,8 +162,8 @@ afterEvaluate {
     }
 }
 
-// ModelManifestTest가 assets를 직접 읽으므로, model package나 manifest만 바뀌어도 test를 다시 돌려야 한다.
-// 선언하지 않으면 Gradle이 test task를 UP-TO-DATE로 건너뛰어 등재 누락을 놓친다.
+// ModelAssetsTest가 assets를 직접 읽으므로, model·license 파일만 바뀌어도 test를 다시 돌려야 한다.
+// 선언하지 않으면 Gradle이 test task를 UP-TO-DATE로 건너뛰어 파일 누락을 놓친다.
 tasks.withType<Test>().configureEach {
     inputs.dir(layout.projectDirectory.dir("src/main/assets"))
         .withPropertyName("modelAssets")
@@ -159,6 +173,7 @@ tasks.withType<Test>().configureEach {
 dependencies {
     implementation(project(":engine-core"))
     implementation(files(faceSdkJar))
+    implementation(files(licenseActivatorJars))
 
     val composeBom = platform("androidx.compose:compose-bom:2025.10.01")
     implementation(composeBom)

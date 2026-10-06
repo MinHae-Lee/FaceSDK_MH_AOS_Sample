@@ -12,6 +12,10 @@
     <uses-feature
         android:name="android.hardware.camera.any"
         android:required="false" />
+    <!-- COUNTER 라이선스 첫 활성화 때 USB 보안키(T110)와 통신합니다. 권한은 실행 중에 요청합니다. -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
 
     <application
         android:name=".DeviceSampleApp"

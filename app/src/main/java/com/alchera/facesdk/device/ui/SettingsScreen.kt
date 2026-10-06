@@ -2,10 +2,11 @@ package com.alchera.facesdk.device.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,7 +25,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,7 +45,10 @@ import kotlin.math.roundToInt
 internal fun SettingsScreen(state: DeviceSampleUiState, viewModel: DeviceSampleViewModel) {
     val editable = !state.isInitializing
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        // Base URL·CUSTOM 값을 입력할 때 키보드가 입력란을 덮지 않게 한다(edge-to-edge라 자동으로 밀리지 않는다).
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -56,7 +59,7 @@ internal fun SettingsScreen(state: DeviceSampleUiState, viewModel: DeviceSampleV
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SdkConfig.REQUIRED_EXTENSIONS.forEach { extension ->
                         AssistChip(onClick = {}, label = { Text("${extension.name} · 항상 Enable") })
                     }
@@ -67,7 +70,8 @@ internal fun SettingsScreen(state: DeviceSampleUiState, viewModel: DeviceSampleV
         }
         item {
             SectionCard("Validation preset", "ALCFaceValidationConfig와 동일한 preset입니다") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 칩 4개는 약 390dp라 폰 폭에서 한 줄에 다 들어가지 않는다. 넘치면 다음 줄로 내린다.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         ValidationProfile.DISABLED,
                         ValidationProfile.GENERAL,
@@ -317,8 +321,18 @@ internal fun SettingsScreen(state: DeviceSampleUiState, viewModel: DeviceSampleV
             }
         }
         state.error?.let { item { ErrorCard(it) } }
-        state.engineInfo?.let { item { EngineInfoCard(it) } }
-        if (state.progress.isNotEmpty()) item { ProgressCard(state.progress) }
+        state.engineInfo?.let { item { EngineSummaryCard(it) } }
+        // 초기화 단계별 시간과 trace는 개발자용이다. 기본은 접어 둔다.
+        if (state.engineInfo != null || state.progress.isNotEmpty()) {
+            item {
+                DetailsSection("진단 정보") {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        state.engineInfo?.let { EngineInfoCard(it) }
+                        if (state.progress.isNotEmpty()) ProgressCard(state.progress)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -408,11 +422,32 @@ private fun ConfigSlider(
     enabled: Boolean,
     onValueChange: (Float) -> Unit,
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Text(valueText, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
-    }
+    LabelValueRow(
+        label,
+        valueText,
+        labelColor = MaterialTheme.colorScheme.onSurface,
+        valueColor = MaterialTheme.colorScheme.primary,
+    )
     Slider(value, onValueChange, valueRange = range, steps = steps, enabled = enabled)
+}
+
+/** 고객이 확인할 SDK 상태 세 줄. 단계별 시간 등은 아래 "진단 정보"에 있다. */
+@Composable
+private fun EngineSummaryCard(info: EngineInfo) {
+    SectionCard("SDK 상태", "라이선스와 활성화") {
+        MetricRow("SDK", info.sdkVersion)
+        MetricRow("라이선스 만료", info.licenseExpireDate ?: "-")
+        info.activation?.let { activation ->
+            MetricRow(
+                "COUNTER",
+                when {
+                    activation.alreadyActivated -> "활성화됨"
+                    // 재실행은 키를 읽지 않으므로 남은 수는 첫 활성화 직후에만 안다.
+                    else -> "방금 활성화 · 남은 횟수 ${activation.remainingSlots ?: "-"}"
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -421,6 +456,14 @@ private fun EngineInfoCard(info: EngineInfo) {
         MetricRow("GetSDKVersion", info.sdkVersion)
         MetricRow("GetLicenseExpireDate", info.licenseExpireDate ?: "-")
         MetricRow("Model", info.modelSetId)
+        info.activation?.let { activation ->
+            MetricRow(
+                "COUNTER 활성화",
+                if (activation.alreadyActivated) "기존 활성화(2) 사용" else "이번 실행에서 횟수 1회 차감",
+            )
+            // 재실행은 키를 읽지 않으므로 남은 수를 알 수 없다.
+            MetricRow("남은 횟수", activation.remainingSlots?.toString() ?: "-")
+        }
         MetricRow(
             "Enabled extension",
             info.enabledExtensions.takeIf { it.isNotEmpty() }?.joinToString { it.name } ?: "-",

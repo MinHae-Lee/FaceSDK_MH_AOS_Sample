@@ -1,13 +1,140 @@
-.gradle/
-.idea/
-**/build/
-local.properties
-captures/
-.DS_Store
-**/.DS_Store
+# =============================================================================
+# FaceSDK Android Sample — Git 제외 목록
+#
+# 원칙: 저장소에는 "누구나 볼 수 있어도 되는 sample source"만 둔다.
+#   1. 고객사 배포물(SDK binary, model, license)은 경로·확장자 두 겹으로 막는다.
+#      정해진 경로(app/lib, assets/bin) 밖에 복사해 두어도 올라가지 않게 하려는 것이다.
+#   2. 서명 키, 로컬 경로, 기기에서 뽑은 데이터는 올리지 않는다.
+#   3. AI 코딩 도구(Claude, Codex 등)의 설정·대화·메모 파일은 올리지 않는다.
+#      내부 경로, 기기 정보, 고객 정보가 섞여 들어가기 쉽다.
+#
+# 확인: git check-ignore -v <path>   (어느 줄이 막는지 출력)
+#       git status --short --ignored (실제로 무시되는 파일 목록)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 1. 고객사 배포물 — FaceSDK binary / model / license
+#    README "빌드 준비"의 고정 경로에 직접 넣는다. 저장소에는 넣지 않는다.
+# -----------------------------------------------------------------------------
+# FaceSDK·LicenseActivator JAR와 arm64-v8a .so
+app/lib/
+# model 40여 개 + license.cer + 사용 가능 횟수 목록(1)
+app/src/main/assets/bin/
+
+# 정해진 경로 밖으로 복사된 사본까지 막는다.
+*.so
+*.aar
+*.jar
+# Gradle wrapper는 빌드에 필요한 공개 파일이다(예외).
+!gradle/wrapper/gradle-wrapper.jar
+
+# 라이선스·인증서·키
+*.cer
+*.crt
+*.pem
+*.der
+*.p12
+*.pfx
+*.key
+*.lic
+*.license
+
+# 배포 묶음 압축본(SDK release zip, 고객 전달본)
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+
+# -----------------------------------------------------------------------------
+# 2. 서명 키·비밀값·로컬 설정
+# -----------------------------------------------------------------------------
 *.jks
 *.keystore
+keystore.properties
+signing.properties
+secrets.properties
+.env
+.env.*
+# Android SDK 경로 등 개인 PC 설정
+local.properties
+# Firebase 등 서비스 설정(이 sample은 쓰지 않지만 실수로 추가되는 것을 막는다)
+google-services.json
+GoogleService-Info.plist
 
-# Customer-provided FaceSDK binary/model/license distribution
-app/lib/
-app/src/main/assets/bin/
+# -----------------------------------------------------------------------------
+# 3. AI 코딩 도구
+# -----------------------------------------------------------------------------
+# Claude Code
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.mcp.json
+# OpenAI Codex
+.codex/
+AGENTS.md
+AGENTS.override.md
+# Gemini
+.gemini/
+GEMINI.md
+# Cursor / Windsurf / Copilot / 기타
+.cursor/
+.cursorrules
+.cursorignore
+.windsurf/
+.windsurfrules
+.github/copilot-instructions.md
+.aider*
+.continue/
+.cline/
+.clinerules
+.roo/
+.kiro/
+.junie/
+.amazonq/
+.serena/
+.specstory/
+
+# -----------------------------------------------------------------------------
+# 4. 기기에서 뽑은 데이터 — 얼굴 이미지, 로그, dump
+#    촬영 frame과 log에는 생체정보·기기 ID가 들어갈 수 있다.
+# -----------------------------------------------------------------------------
+captures/
+*.hprof
+*.trace
+*.log
+logcat*.txt
+bugreport*.zip
+# COUNTER 활성화 파일(기기 device_id가 들어 있다). 기기에서 꺼내 온 사본
+**/facesdk/models/
+
+# -----------------------------------------------------------------------------
+# 5. Build 산출물
+# -----------------------------------------------------------------------------
+.gradle/
+.kotlin/
+**/build/
+*.apk
+*.aab
+*.apks
+*.idsig
+output-metadata.json
+.externalNativeBuild/
+.cxx/
+app/release/
+app/debug/
+
+# -----------------------------------------------------------------------------
+# 6. IDE·OS
+#    공유 Run configuration(.run/app.run.xml)은 저장소에 둔다.
+# -----------------------------------------------------------------------------
+.idea/
+*.iml
+.vscode/
+.fleet/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~

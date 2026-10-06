@@ -99,6 +99,7 @@ internal fun elapsedMs(startedNanos: Long, endedNanos: Long): Long =
 
 internal fun stageFor(state: EngineState): EngineStage = when (state) {
     EngineState.PREPARING_MODEL -> EngineStage.MODEL_PREPARE
+    EngineState.ACTIVATING -> EngineStage.DEVICE_ACTIVATION
     EngineState.INITIALIZING_CORE -> EngineStage.CORE_INITIALIZE
     EngineState.ENABLING_EXTENSIONS -> EngineStage.EXTENSION_ENABLE
     EngineState.WARMING_UP -> EngineStage.WARMUP

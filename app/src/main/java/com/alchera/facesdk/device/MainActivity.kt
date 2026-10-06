@@ -17,7 +17,12 @@ import com.alchera.facesdk.device.ui.FaceSdkDeviceTheme
 class MainActivity : ComponentActivity() {
     private val viewModel: DeviceSampleViewModel by viewModels {
         val app = application as DeviceSampleApp
-        DeviceSampleViewModelFactory(app.engineOwner, CapturedImageGallery(app), DeviceSettingsStore(app))
+        DeviceSampleViewModelFactory(
+            app.engineOwner,
+            CapturedImageGallery(app),
+            DeviceSettingsStore(app),
+            app.pinRequests,
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

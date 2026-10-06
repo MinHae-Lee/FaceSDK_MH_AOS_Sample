@@ -37,8 +37,8 @@ interface FaceEngine {
      * 연속 영상에서는 SDK가 추적을 쓰므로 매 frame 전체 검출을 도는 `DetectFaceInSingleImage`보다 싸다.
      * 새 얼굴을 찾는 간격은 `SetDetectingInterval(n)`으로 정한다.
      *
-     * 한때 이 경로가 `CanNotReadModel`로 실패해 single로 우회했는데, 원인은 model manifest에
-     * 40개 중 19개만 등재해 추적 model이 설치되지 않은 것이었다. manifest를 전체로 바로잡아 해결됐다.
+     * 한때 이 경로가 `CanNotReadModel`로 실패해 single로 우회했는데, 원인은 당시 model manifest에
+     * 40개 중 19개만 등재해 추적 model이 설치되지 않은 것이었다. 지금은 manifest 없이 `assets/bin` 전체를 복사한다.
      *
      * 추적이 동작하므로 [DetectedFace.id]가 실제 값을 가진다. ID가 바뀌면 다른 사람이므로
      * liveness frame buffer를 비운다. 얼굴이 사라진 frame도 같은 경계로 본다.
@@ -147,6 +147,8 @@ fun interface EngineObserver {
 enum class EngineState {
     NEW,
     PREPARING_MODEL,
+    /** COUNTER 라이선스 활성화. 첫 실행이면 보안키 터치와 PIN 입력을 기다린다. */
+    ACTIVATING,
     INITIALIZING_CORE,
     ENABLING_EXTENSIONS,
     WARMING_UP,
@@ -158,6 +160,7 @@ enum class EngineState {
 enum class EngineStage {
     MODEL_PREPARE,
     NATIVE_LOAD,
+    DEVICE_ACTIVATION,
     CORE_INITIALIZE,
     EXTENSION_ENABLE,
     WARMUP,
@@ -192,6 +195,39 @@ data class EngineInfo(
     val modelDirectory: String,
     val enabledExtensions: Set<SdkExtension>,
     val timings: List<StageTiming>,
+    val activation: ActivationInfo? = null,
+)
+
+/**
+ * COUNTER 라이선스 활성화. `Initialize(model_directory)` 직전에 매번 호출된다.
+ *
+ * 구현은 `FaceSDK.SetDeviceBinding(device_id, trust_key)`를 반드시 호출해야 한다.
+ * 호출하지 않으면 `Initialize`가 `DeviceBindingNotSet`으로 실패한다.
+ * - 이미 활성화된 기기(model directory에 파일 `2`가 있음): `trust_key = ""`
+ * - 첫 활성화: 보안키 사용 횟수 1회를 차감(credential 삭제)한 뒤 그 credId(hex)
+ *
+ * 성패의 최종 판정은 `Initialize`가 한다. 여기서는 횟수 차감까지 끝났는지만 돌려준다.
+ */
+fun interface DeviceActivator {
+    suspend fun activate(modelDirectory: java.io.File, progress: (String) -> Unit): EngineResult<ActivationInfo>
+
+    /** COUNTER가 아닌 SDK 빌드용. binding을 호출하지 않는다. */
+    data object None : DeviceActivator {
+        override suspend fun activate(
+            modelDirectory: java.io.File,
+            progress: (String) -> Unit,
+        ): EngineResult<ActivationInfo> = EngineResult.Success(ActivationInfo(deviceId = "", alreadyActivated = true))
+    }
+}
+
+data class ActivationInfo(
+    val deviceId: String,
+    /** 파일 `2`가 이미 있어 보안키를 쓰지 않았다. */
+    val alreadyActivated: Boolean,
+    /** 이번에 차감한 credential의 credId(hex). 재실행이면 null. */
+    val consumedSlotHex: String? = null,
+    /** 삭제 후 보안키에 남은 이 라이선스의 사용 가능 횟수. 재실행이면 null(키를 읽지 않음). */
+    val remainingSlots: Int? = null,
 )
 
 /** Guide 상 SDK가 고정으로 정의한 값 및 호출 규칙. */

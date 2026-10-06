@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  createComposeRule()은 빈 ComponentActivity를 띄워 그 위에 Composable을 그린다.
+  계측 테스트는 앱 process에서 이 activity를 찾으므로 debug 빌드에만 선언한다(ui-test-manifest 의존성과 같은 내용). release에는 들어가지 않는다.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="androidx.activity.ComponentActivity"
+            android:exported="false" />
+    </application>
+</manifest>

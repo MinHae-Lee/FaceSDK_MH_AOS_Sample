@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -32,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -76,14 +75,19 @@ internal fun StepIndicator(current: Int) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         (1..4).forEach { step ->
+            // 최소 크기만 두어 큰 글씨에서도 숫자가 원 밖으로 나가지 않는다.
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .sizeIn(minWidth = 28.dp, minHeight = 28.dp)
                     .clip(CircleShape)
                     .background(if (step <= current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(step.toString(), color = if (step <= current) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    step.toString(),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    color = if (step <= current) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             if (step < 4) {
                 Box(
@@ -136,23 +140,29 @@ internal fun SectionCard(title: String, subtitle: String, content: @Composable C
 
 @Composable
 internal fun MetricRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
-    }
+    LabelValueRow(label, value)
 }
 
+/** 오류와 해결 방법. 재활성화 경고처럼 사용자가 행동하기 전에 알아야 할 내용은 hint에 있으므로 함께 보여 준다. */
 @Composable
 internal fun CompactError(error: EngineError) {
-    Text(
-        "${error.code}: ${error.message}",
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, MaterialTheme.colorScheme.error, RoundedCornerShape(12.dp))
             .padding(12.dp),
-        color = MaterialTheme.colorScheme.error,
-        style = MaterialTheme.typography.bodySmall,
-    )
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            "${error.code}: ${error.message}",
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        error.recoveryHint?.let {
+            Text(it, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 internal fun modeLabel(mode: SampleMode?): String = when (mode) {

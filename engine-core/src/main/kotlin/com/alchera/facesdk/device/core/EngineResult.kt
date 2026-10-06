@@ -24,6 +24,8 @@ enum class EngineErrorCode {
     MODEL_NOT_FOUND,
     MODEL_INTEGRITY_FAILED,
     NATIVE_LIBRARY_LOAD_FAILED,
+    /** COUNTER 라이선스 활성화(보안키 터치·PIN·횟수 차감·device binding) 실패, 또는 활성화된 기기의 라이선스 불일치. */
+    CUSTOMER_AUTH_FAILED,
     SDK_INITIALIZE_FAILED,
     EXTENSION_ENABLE_FAILED,
     WARMUP_FAILED,
@@ -61,6 +63,8 @@ enum class FaceSdkError(val description: String) {
     SYSTEM_TIME_TAMPERED("사용자의 시스템 시간이 변경됨."),
     LICENSE_NOT_STARTED("SDK 가 사용 가능한 기간보다 빠르게 활성화 됨."),
     SYSTEM_FUNCTION_ERROR("디바이스 정보를 가져오지 못하였거나 인증 파일 생성에 실패."),
+    DEVICE_BINDING_NOT_SET("Initialize 전에 SetDeviceBinding을 호출하지 않았음."),
+    DEVICE_CHANGED("활성화된 기기(파일 2의 device_id)와 현재 기기가 다름."),
     UNMAPPED("이 sample이 알지 못하는 SDK error 값입니다. SDK 버전을 확인하세요."),
     ;
 
@@ -86,6 +90,8 @@ enum class FaceSdkError(val description: String) {
             "SystemTimeTampered" -> SYSTEM_TIME_TAMPERED
             "LicenseNotStarted" -> LICENSE_NOT_STARTED
             "SystemFunctionError" -> SYSTEM_FUNCTION_ERROR
+            "DeviceBindingNotSet" -> DEVICE_BINDING_NOT_SET
+            "DeviceChanged" -> DEVICE_CHANGED
             else -> UNMAPPED
         }
     }

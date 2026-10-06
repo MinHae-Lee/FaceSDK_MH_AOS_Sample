@@ -15,6 +15,7 @@ import com.alchera.facesdk.device.core.SdkConfig
 import com.alchera.facesdk.device.core.SdkExtension
 import com.alchera.facesdk.device.core.ThresholdCheck
 import com.alchera.facesdk.device.core.WarmupMode
+import com.alchera.facesdk.device.license.PinRequestRelay
 import com.alchera.facesdk.device.server.FaceCompareResult
 import com.alchera.facesdk.device.server.FaceServerConfig
 import com.alchera.facesdk.device.server.LivenessMultiFrameResult
@@ -137,6 +138,10 @@ data class DeviceSampleUiState(
     /** 수집을 끝내고 liveness 판정과 JPEG 인코딩을 처리하는 중. */
     val isFinalizingCapture: Boolean = false,
     val capturedSave: CaptureSaveState = CaptureSaveState(),
+    /** COUNTER 첫 활성화 중 보안키 PIN을 기다리는 요청. 없으면 null. PIN 값 자체는 상태에 싣지 않는다. */
+    val pinRequest: PinRequestRelay.Request? = null,
+    /** 활성화 단계에서 사용자가 해야 할 일(키 연결·터치·PIN). 활성화가 아니면 null. */
+    val activationMessage: String? = null,
 ) {
     val isCaptureReady: Boolean
         get() = resultCode == FaceResultCode.OK && capturedFrameCount > 0

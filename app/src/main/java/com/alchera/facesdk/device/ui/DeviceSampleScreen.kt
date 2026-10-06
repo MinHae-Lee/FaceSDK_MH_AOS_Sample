@@ -2,18 +2,21 @@ package com.alchera.facesdk.device.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -28,14 +31,18 @@ fun DeviceSampleScreen(viewModel: DeviceSampleViewModel) {
             if (state.step != SampleStep.START) {
                 TopAppBar(
                     title = { Text(screenTitle(state.step), fontWeight = FontWeight.SemiBold) },
+                    // IconButton은 48dp 고정이라 큰 글씨에서 글자가 잘린다. TextButton은 글자만큼 넓어진다.
                     navigationIcon = {
-                        IconButton(onClick = viewModel::navigateBack) {
-                            Text("←", style = MaterialTheme.typography.headlineSmall)
+                        TextButton(
+                            onClick = viewModel::navigateBack,
+                            modifier = Modifier.semantics { contentDescription = "뒤로" },
+                        ) {
+                            Text("←", style = MaterialTheme.typography.titleLarge)
                         }
                     },
                     actions = {
                         if (state.step != SampleStep.SETTINGS && state.step != SampleStep.CAPTURE) {
-                            IconButton(onClick = viewModel::openSettings) {
+                            TextButton(onClick = viewModel::openSettings) {
                                 Text("설정")
                             }
                         }
@@ -50,7 +57,9 @@ fun DeviceSampleScreen(viewModel: DeviceSampleViewModel) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                // Scaffold가 이미 반영한 system bar inset을 소비해, 안쪽 imePadding이 그만큼을 두 번 더하지 않게 한다.
+                .consumeWindowInsets(padding),
         ) {
             when (state.step) {
                 SampleStep.START -> StartScreen(state, viewModel)
@@ -62,6 +71,9 @@ fun DeviceSampleScreen(viewModel: DeviceSampleViewModel) {
             }
         }
     }
+
+    // preload는 어느 화면에서든 돌 수 있으므로 PIN 입력창은 화면 분기 밖에 둔다.
+    state.pinRequest?.let { request -> PinDialog(request, onSubmit = viewModel::submitPin) }
 }
 
 private fun screenTitle(step: SampleStep): String = when (step) {

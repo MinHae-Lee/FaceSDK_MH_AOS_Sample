@@ -10,9 +10,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -46,10 +47,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.alchera.facesdk.device.BuildConfig
 import com.alchera.facesdk.device.camera.Nv21FrameConverter
+import com.alchera.facesdk.device.core.DetectedFace
 import com.alchera.facesdk.device.core.FaceResultCode
 import com.alchera.facesdk.device.core.FaceResultEvaluator
 import com.alchera.facesdk.device.core.FaceValidationInfo
@@ -69,47 +73,84 @@ internal fun CaptureScreen(state: DeviceSampleUiState, viewModel: DeviceSampleVi
     // NV21 목적지 buffer를 들고 있으므로 촬영 화면이 살아 있는 동안 하나만 유지한다.
     val converter = remember { Nv21FrameConverter() }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        StepIndicator(3)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .clipToBounds()
-                .background(Color.White),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (hasPermission) {
-                CameraPreview(
-                    onFrame = { handleFrame(it, viewModel, converter) },
-                    onError = viewModel::cameraError,
-                    modifier = Modifier.fillMaxSize(),
-                    rotationDegrees = state.orientation.viewRotationDegrees,
-                )
-                FaceGuideOverlay(state)
-                GuideBanner(
-                    state = state,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 84.dp, top = 12.dp),
-                )
-                RotationButton(
-                    rotationDegrees = state.orientation.userRotationDegrees,
-                    onRotate = viewModel::rotatePreview,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp),
-                )
-            } else {
-                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                    Text("카메라 권한 허용")
+    // 화면 비율이 아니라 실제 남는 높이로 나눈다. 가로 폰·분할 화면처럼 높이가 낮으면 preview와 패널을 옆으로 놓는다.
+    // 세로로 쌓으면 StepIndicator와 패널이 높이를 먹어 preview가 수십 dp만 남는다.
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val landscape = maxWidth > maxHeight && maxHeight < LANDSCAPE_MAX_HEIGHT
+        val preview: @Composable (Modifier) -> Unit = { modifier ->
+            Box(
+                modifier = modifier
+                    .clipToBounds()
+                    .background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (hasPermission) {
+                    CameraPreview(
+                        onFrame = { handleFrame(it, viewModel, converter) },
+                        onError = viewModel::cameraError,
+                        modifier = Modifier.fillMaxSize(),
+                        rotationDegrees = state.orientation.viewRotationDegrees,
+                    )
+                    FaceGuideOverlay(state)
+                    // 배너와 회전 버튼을 한 Row에 두어, 버튼이 글자 크기만큼 커져도 배너가 그만큼 줄어든다.
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        GuideBanner(state = state, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        RotationButton(
+                            rotationDegrees = state.orientation.userRotationDegrees,
+                            onRotate = viewModel::rotatePreview,
+                        )
+                    }
+                } else {
+                    Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                        Text("카메라 권한 허용")
+                    }
                 }
             }
         }
-        CaptureMetricsPanel(state)
+        if (landscape) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                preview(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                Column(
+                    modifier = Modifier
+                        .width(LANDSCAPE_PANEL_WIDTH)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    StepIndicator(3)
+                    CaptureMetricsPanel(state, detailsMaxHeight = null)
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                StepIndicator(3)
+                preview(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+                CaptureMetricsPanel(state, detailsMaxHeight = PORTRAIT_DETAILS_MAX_HEIGHT)
+            }
+        }
     }
 }
+
+private val LANDSCAPE_MAX_HEIGHT = 480.dp
+private val LANDSCAPE_PANEL_WIDTH = 280.dp
+
+/** 세로 배치에서 펼친 상세 수치가 preview를 잠식하지 않게 두는 상한. */
+private val PORTRAIT_DETAILS_MAX_HEIGHT = 150.dp
 
 /**
  * preview 위쪽에 겹쳐 놓는 안내 문구.
@@ -141,12 +182,15 @@ private fun GuideBanner(state: DeviceSampleUiState, modifier: Modifier = Modifie
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // 두 줄을 넘기면 가이드 원을 덮는다. 문구는 짧게 유지하고 넘치면 말줄임한다.
             Text(
                 banner.message,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = onContainer,
                 textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(4.dp))
             Text(
@@ -155,6 +199,8 @@ private fun GuideBanner(state: DeviceSampleUiState, modifier: Modifier = Modifie
                 fontFamily = FontFamily.Monospace,
                 color = onContainer.copy(alpha = 0.8f),
                 textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -194,14 +240,15 @@ private fun bannerContent(state: DeviceSampleUiState): BannerContent {
 }
 
 /**
- * 촬영 화면 하단의 수치 표시.
+ * 촬영 화면의 진행 패널.
  *
- * threshold 판정에 쓰인 값(confidence / threshold)과 validation 계산에 쓰인 값(pose, 크기 비율)을
- * 그대로 보여준다. 설정에서 threshold를 조정할 때 어떤 값이 얼마만큼 모자란지 보려면
- * 판정 결과(`PASS`/`FAIL`)만으로는 부족하기 때문이다.
+ * 기본으로는 진행률과 확인 항목 세 개(위치·각도·품질)만 보여 준다. 무엇을 고칠지는 preview 위 배너가 말한다.
+ * threshold를 조정할 때 필요한 원시 수치(confidence / threshold, pose, 크기 비율)는 "자세히 보기"에 그대로 있다.
+ *
+ * @param detailsMaxHeight 펼친 수치 목록의 높이 상한. null이면 바깥(가로 배치의 패널)이 스크롤한다.
  */
 @Composable
-private fun CaptureMetricsPanel(state: DeviceSampleUiState) {
+private fun CaptureMetricsPanel(state: DeviceSampleUiState, detailsMaxHeight: Dp?) {
     val report = state.report
     val face = report?.faces?.firstOrNull()
     Column(
@@ -209,23 +256,21 @@ private fun CaptureMetricsPanel(state: DeviceSampleUiState) {
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.primaryContainer)
             .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(modeLabel(state.mode), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-            Text(
-                if (state.capturedFrameCount > 0) {
-                    "수집 ${state.capturedFrameCount}/${state.capturedFrameTarget}"
-                } else {
-                    "자동 촬영 대기"
-                },
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.labelLarge,
-            )
-        }
+        LabelValueRow(
+            label = modeLabel(state.mode),
+            value = if (state.capturedFrameCount > 0) {
+                "수집 ${state.capturedFrameCount}/${state.capturedFrameTarget}"
+            } else {
+                "자동 촬영 대기"
+            },
+            labelStyle = MaterialTheme.typography.labelLarge,
+            valueStyle = MaterialTheme.typography.labelLarge,
+            labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            valueColor = MaterialTheme.colorScheme.primary,
+            monospaceValue = false,
+        )
         if (state.capturedFrameCount > 0) {
             LinearProgressIndicator(
                 progress = {
@@ -234,75 +279,83 @@ private fun CaptureMetricsPanel(state: DeviceSampleUiState) {
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-        // 표시 항목이 활성 extension 수에 따라 늘어나므로, 상한을 두어 preview 영역을 잠식하지 않게 한다.
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 150.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (face == null) {
-                CompactMetricRow("Face", "검출 없음")
-            } else {
-                CompactMetricRow(
-                    "Pose",
-                    "yaw %.1f · pitch %.1f · roll %.1f".format(
-                        Locale.US,
-                        face.pose.yawDegree,
-                        face.pose.pitchDegree,
-                        face.pose.rollDegree,
-                    ),
-                )
-                CompactMetricRow(
-                    "Box",
-                    "%.0f,%.0f %.0fx%.0f".format(Locale.US, face.box.x, face.box.y, face.box.width, face.box.height),
-                )
-                report.validation?.measurement?.let { measured ->
-                    CompactMetricRow(
-                        "Size rate",
-                        "W %.3f · H %.3f".format(Locale.US, measured.faceWidthRate, measured.faceHeightRate),
-                    )
-                    CompactMetricRow(
-                        "Center offset",
-                        "X %.0f/%s · Y %.0f/%s".format(
-                            Locale.US,
-                            measured.centerOffsetXPx,
-                            measured.allowedOffsetXPx.toleranceText(),
-                            measured.centerOffsetYPx,
-                            measured.allowedOffsetYPx.toleranceText(),
-                        ),
-                    )
-                }
+        CaptureCheckRow(CaptureChecks.from(report))
+        DetailsSection {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (detailsMaxHeight != null) Modifier.heightIn(max = detailsMaxHeight) else Modifier)
+                    .then(if (detailsMaxHeight != null) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                CaptureDetailRows(state, face)
             }
-            report?.faceQuality?.let { CompactMetricRow("Face quality", thresholdText(it, "%.2f")) }
-            report?.antispoofingFaceQuality?.let { CompactMetricRow("FAS quality", thresholdText(it)) }
-            // landmark와 mask는 정상 범위를 벗어나는 일이 드물어, 늘 띄우면 화면만 차지한다.
-            report?.landmark?.takeIf { !it.isValid }?.let { CompactMetricRow("Landmark", thresholdText(it)) }
-            report?.mask?.takeIf { it.isMasked }?.let { CompactMetricRow("Mask", maskText(it)) }
-            // liveness는 통과한 frame에서만 계산하므로 현재 frame에 값이 없으면 마지막 값을 보여준다.
-            state.lastLiveness?.let {
-                CompactMetricRow(
-                    if (report?.liveness?.check != null) "Liveness" else "Liveness (직전)",
-                    thresholdText(it),
-                )
-            }
-            report?.validation?.info?.let { info ->
-                CompactMetricRow("Validation", failedValidationChecks(info).joinToString(", ").ifEmpty { "PASS" })
-            }
-            if (BuildConfig.DEBUG) {
-                CompactMetricRow("Orientation", state.orientation.describe())
-                CompactMetricRow(
-                    "Pipeline",
-                    "${state.engineState} analyzed=${state.analyzedFrames}" +
-                        " fail=${state.inferenceFailures} infer=${report?.inferenceMs ?: 0}ms",
-                )
-                report?.stages?.let { stages ->
-                    CompactMetricRow("Inference 단계", stages.describe())
-                    stages.slowest?.let { CompactMetricRow("가장 느린 단계", "${it.first} ${it.second}ms") }
-                }
-            }
+        }
+    }
+}
+
+/** 기존 수치 행 그대로. 판정 값과 기준값을 함께 보여야 threshold를 얼마나 옮길지 정할 수 있다. */
+@Composable
+private fun CaptureDetailRows(state: DeviceSampleUiState, face: DetectedFace?) {
+    val report = state.report
+    if (face == null) {
+        CompactMetricRow("Face", "검출 없음")
+    } else {
+        CompactMetricRow(
+            "Pose",
+            "yaw %.1f · pitch %.1f · roll %.1f".format(
+                Locale.US,
+                face.pose.yawDegree,
+                face.pose.pitchDegree,
+                face.pose.rollDegree,
+            ),
+        )
+        CompactMetricRow(
+            "Box",
+            "%.0f,%.0f %.0fx%.0f".format(Locale.US, face.box.x, face.box.y, face.box.width, face.box.height),
+        )
+        report?.validation?.measurement?.let { measured ->
+            CompactMetricRow(
+                "Size rate",
+                "W %.3f · H %.3f".format(Locale.US, measured.faceWidthRate, measured.faceHeightRate),
+            )
+            CompactMetricRow(
+                "Center offset",
+                "X %.0f/%s · Y %.0f/%s".format(
+                    Locale.US,
+                    measured.centerOffsetXPx,
+                    measured.allowedOffsetXPx.toleranceText(),
+                    measured.centerOffsetYPx,
+                    measured.allowedOffsetYPx.toleranceText(),
+                ),
+            )
+        }
+    }
+    report?.faceQuality?.let { CompactMetricRow("Face quality", thresholdText(it, "%.2f")) }
+    report?.antispoofingFaceQuality?.let { CompactMetricRow("FAS quality", thresholdText(it)) }
+    // landmark와 mask는 정상 범위를 벗어나는 일이 드물어, 늘 띄우면 화면만 차지한다.
+    report?.landmark?.takeIf { !it.isValid }?.let { CompactMetricRow("Landmark", thresholdText(it)) }
+    report?.mask?.takeIf { it.isMasked }?.let { CompactMetricRow("Mask", maskText(it)) }
+    // liveness는 통과한 frame에서만 계산하므로 현재 frame에 값이 없으면 마지막 값을 보여준다.
+    state.lastLiveness?.let {
+        CompactMetricRow(
+            if (report?.liveness?.check != null) "Liveness" else "Liveness (직전)",
+            thresholdText(it),
+        )
+    }
+    report?.validation?.info?.let { info ->
+        CompactMetricRow("Validation", failedValidationChecks(info).joinToString(", ").ifEmpty { "PASS" })
+    }
+    if (BuildConfig.DEBUG) {
+        CompactMetricRow("Orientation", state.orientation.describe())
+        CompactMetricRow(
+            "Pipeline",
+            "${state.engineState} analyzed=${state.analyzedFrames}" +
+                " fail=${state.inferenceFailures} infer=${report?.inferenceMs ?: 0}ms",
+        )
+        report?.stages?.let { stages ->
+            CompactMetricRow("Inference 단계", stages.describe())
+            stages.slowest?.let { CompactMetricRow("가장 느린 단계", "${it.first} ${it.second}ms") }
         }
     }
 }
@@ -312,20 +365,12 @@ private fun Float?.toleranceText(): String = this?.let { "%.0f".format(Locale.US
 
 @Composable
 private fun CompactMetricRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End,
-        )
-    }
+    LabelValueRow(
+        label,
+        value,
+        labelStyle = MaterialTheme.typography.labelSmall,
+        valueStyle = MaterialTheme.typography.labelSmall,
+    )
 }
 
 /** 실패한 검사만 나열한다. 모두 통과하면 빈 목록이다. */

@@ -2,10 +2,13 @@ package com.alchera.facesdk.device.engine
 
 import android.content.Context
 import android.os.SystemClock
+import com.alchera.facesdk.device.core.ActivationInfo
 import com.alchera.facesdk.device.core.CapturedBundle
 import com.alchera.facesdk.device.core.DetectedFace
 import com.alchera.facesdk.device.core.DetectionReport
+import com.alchera.facesdk.device.core.DeviceActivator
 import com.alchera.facesdk.device.core.EngineErrorCode
+import com.alchera.facesdk.device.core.FaceSdkError
 import com.alchera.facesdk.device.core.EngineInfo
 import com.alchera.facesdk.device.core.EngineObserver
 import com.alchera.facesdk.device.core.EngineProgress
@@ -36,6 +39,8 @@ import com.alchera.facesdk.device.core.WarmupMode
 import com.alchera.facesdk.device.core.effectiveValidationRules
 import com.alchera.facesdk.device.diagnostics.logInfo
 import com.alchera.facesdk.device.diagnostics.logWarn
+import com.alchera.facesdk.device.license.CounterDeviceActivator
+import com.alchera.facesdk.device.license.CounterRecovery
 import com.alchera.facesdk.device.model.ModelStore
 import com.alchera.facesdk.device.model.PreparedModel
 import com.alcherainc.facesdk.AntispoofingExtension
@@ -45,6 +50,7 @@ import com.alcherainc.facesdk.FeatureExtension
 import com.alcherainc.facesdk.error.Error as NativeError
 import com.alcherainc.facesdk.type.Face as NativeFace
 import com.alcherainc.facesdk.type.InputImage
+import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -53,14 +59,18 @@ import kotlinx.coroutines.sync.withLock
  *
  * 함수 호출 순서와 `last_error` 확인 규칙은 Alchera FaceSDK Developer Guide v1.16.4를 따른다.
  * 실제로 동작하는 native SDK와 model의 version은 문서가 아니라 런타임 값을 봐야 한다.
- * `GetSDKVersion()`은 [EngineInfo.sdkVersion]으로, model package는
- * `facesdk-model-manifest.properties`의 `sdk.version`으로 드러난다.
+ * `GetSDKVersion()`은 [EngineInfo.sdkVersion]으로 드러난다. model은 APK의 `assets/bin`을 그대로 복사한 것이다.
  *
  * 같은 SDK instance에 대한 native 호출은 [operationMutex]로 직렬화한다.
+ *
+ * COUNTER 라이선스 빌드는 `Initialize` 전에 매번 [activator]가 `SetDeviceBinding`을 해야 한다.
+ * 기본 [CounterDeviceActivator]는 PIN을 물을 수 없으므로(즉시 취소) 이미 활성화된 기기에서만 통과한다.
+ * 첫 활성화가 필요한 경로는 PIN 창구를 넘긴 activator를 주입한다([com.alchera.facesdk.device.DeviceSampleApp]).
  */
 class AndroidFaceEngine(
     context: Context,
     private val modelStore: ModelStore = ModelStore(context),
+    private val activator: DeviceActivator = CounterDeviceActivator(context),
 ) : FaceEngine {
     private val appContext = context.applicationContext
     private val operationMutex = Mutex()
@@ -149,7 +159,28 @@ class AndroidFaceEngine(
             timed(EngineStage.NATIVE_LOAD, timings) {
                 System.loadLibrary("AlcheraFaceSDK")
                 System.loadLibrary("AlcheraFaceSDKJava")
+                System.loadLibrary("LicenseActivator")
+                System.loadLibrary("LicenseActivatorJava")
             }
+
+            state = EngineState.ACTIVATING
+            observer.progress(state, EngineStage.DEVICE_ACTIVATION, "COUNTER 라이선스 활성화를 확인합니다.")
+            val activationResult = timed(EngineStage.DEVICE_ACTIVATION, timings) {
+                activator.activate(prepared.directory) { message ->
+                    observer.progress(EngineState.ACTIVATING, EngineStage.DEVICE_ACTIVATION, message)
+                }
+            }
+            val activation: ActivationInfo = when (activationResult) {
+                is EngineResult.Success -> activationResult.value
+                is EngineResult.Failure -> {
+                    state = EngineState.FAILED
+                    return@withLock activationResult
+                }
+            }
+            val activationFile = File(prepared.directory, ModelStore.ACTIVATION_FILE)
+            val activationExisted = activationFile.isFile
+
+            state = EngineState.INITIALIZING_CORE
 
             observer.progress(state, EngineStage.CORE_INITIALIZE, "FaceSDK Initialize를 호출합니다.")
             val createdSdk = FaceSDK()
@@ -160,6 +191,22 @@ class AndroidFaceEngine(
             if (!initializeResult.result || initializeResult.last_error != NativeError.NoError) {
                 state = EngineState.FAILED
                 runCatching { createdSdk.Deinitialize() }
+                // 활성화된 기기(2 있음)의 라이선스 실패는 복제 사용이거나 재배포 라이선스 불일치다. 재활성화를 안내한다.
+                val sdkError = FaceSdkError.fromSdkName(initializeResult.last_error?.name)
+                CounterRecovery.afterInitializeFailure(
+                    error = sdkError,
+                    hadActivation = activationExisted,
+                    licenseUpdated = prepared.licenseUpdated.isNotEmpty(),
+                )?.let { guide ->
+                    logWarn("activation mismatch err=$sdkError licenseUpdated=${prepared.licenseUpdated}")
+                    return@withLock failure(
+                        code = EngineErrorCode.CUSTOMER_AUTH_FAILED,
+                        stage = EngineStage.CORE_INITIALIZE,
+                        message = guide.message,
+                        recoveryHint = guide.hint,
+                        nativeError = sdkError,
+                    )
+                }
                 return@withLock nativeFailure(
                     code = EngineErrorCode.SDK_INITIALIZE_FAILED,
                     stage = EngineStage.CORE_INITIALIZE,
@@ -167,6 +214,13 @@ class AndroidFaceEngine(
                     nativeError = initializeResult.last_error,
                 )
             }
+            logInfo(
+                "Initialize ok, file 2 " + when {
+                    activationExisted -> "already existed"
+                    activationFile.isFile -> "created"
+                    else -> "missing"
+                },
+            )
             sdk = createdSdk
 
             // `ALCFaceSDK.installModel`은 extension Enable과 모델 유효성 확인을 마친 뒤 마지막에
@@ -205,10 +259,11 @@ class AndroidFaceEngine(
             engineInfo = EngineInfo(
                 sdkVersion = createdSdk.GetSDKVersion().orEmpty(),
                 licenseExpireDate = readLicenseExpireDate(createdSdk),
-                modelSetId = prepared.manifest.id,
+                modelSetId = snapshot.modelSetId,
                 modelDirectory = prepared.directory.absolutePath,
                 enabledExtensions = usableExtensions(),
                 timings = timings.toList(),
+                activation = activation,
             )
             state = EngineState.READY
             observer.progress(state, EngineStage.WARMUP, "FaceSDK가 준비되었습니다.")
@@ -220,7 +275,7 @@ class AndroidFaceEngine(
                 code = EngineErrorCode.NATIVE_LIBRARY_LOAD_FAILED,
                 stage = EngineStage.NATIVE_LOAD,
                 message = error.message ?: "native library를 로드할 수 없습니다.",
-                recoveryHint = "장비 ABI와 APK의 armeabi-v7a/arm64-v8a library 구성을 확인하세요.",
+                recoveryHint = "장비 ABI와 APK의 library 구성을 확인하세요. COUNTER 빌드는 arm64-v8a만 제공합니다.",
                 cause = error,
             )
         } catch (error: Throwable) {
@@ -747,14 +802,14 @@ class AndroidFaceEngine(
     /**
      * `Initialize`에 넘길 directory에 실제로 들어 있는 파일을 남긴다.
      *
-     * model directory는 asset 전체가 아니라 manifest에 등재된 파일만 복사되므로, 여기 나오는 목록이
-     * SDK가 볼 수 있는 model의 전부다. 추론 단계에서 `CanNotReadModel`이 나오면 필요한 파일이
-     * 이 목록에 없는지부터 확인한다.
+     * 여기 나오는 목록이 SDK가 볼 수 있는 model의 전부다. 추론 단계에서 `CanNotReadModel`이 나오면
+     * 필요한 파일이 APK의 `assets/bin`에 들어 있는지부터 확인한다.
      */
     private fun logInstalledModels(prepared: PreparedModel) {
         val installed = prepared.directory.listFiles()?.filter { it.isFile }?.map { it.name }?.sorted().orEmpty()
         logInfo(
-            "model 준비 완료 id=${prepared.manifest.id} reused=${prepared.reused}" +
+            "model 준비 완료 apk=${prepared.packageStamp} reused=${prepared.reused}" +
+                " licenseUpdated=${prepared.licenseUpdated}" +
                 " dir=${prepared.directory.absolutePath}" +
                 " files=${installed.size} [${installed.joinToString(",")}]",
         )

@@ -28,6 +28,7 @@ import com.alchera.facesdk.device.diagnostics.logInfo
 import com.alchera.facesdk.device.diagnostics.logWarn
 import com.alchera.facesdk.device.engine.FaceEngineOwner
 import com.alchera.facesdk.device.engine.OrientationCalibrator
+import com.alchera.facesdk.device.license.PinRequestRelay
 import com.alchera.facesdk.device.server.FaceCompareResult
 import com.alchera.facesdk.device.server.FaceServerRepository
 import com.alchera.facesdk.device.server.LivenessMultiFrameResult
@@ -55,6 +56,7 @@ class DeviceSampleViewModel(
     private val serverRepository: FaceServerRepository,
     private val gallery: CapturedImageGallery,
     private val settings: DeviceSettingsStore,
+    private val pinRequests: PinRequestRelay = PinRequestRelay(),
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
         DeviceSampleUiState(
@@ -86,7 +88,14 @@ class DeviceSampleViewModel(
         // extension model 로딩이라, 버튼을 누른 뒤에 시작하면 그 시간을 사용자가 그대로 기다린다.
         // 미리 올려 두면 대개 누르는 즉시 다음 화면으로 넘어간다.
         preloadEngine()
+        // COUNTER 첫 활성화의 PIN 요청을 화면 상태로 옮긴다. 입력창은 어느 화면에서든 뜬다.
+        viewModelScope.launch {
+            pinRequests.request.collect { request -> _uiState.update { it.copy(pinRequest = request) } }
+        }
     }
+
+    /** PIN 입력창의 답. 취소는 null이며, 이때 활성화는 횟수를 차감하기 전에 중단된다. */
+    fun submitPin(pin: String?) = pinRequests.submit(pin)
 
     /** API 28 이하에서 앨범 저장 전에 요청해야 하는 권한. 그 이상에서는 null. */
     val galleryPermission: String? get() = gallery.requiredPermission
@@ -761,7 +770,11 @@ class DeviceSampleViewModel(
             val observer = EngineObserver { progress ->
                 logInfo("init ${progress.state}/${progress.stage} ${progress.message}")
                 _uiState.update { state ->
-                    state.copy(engineState = progress.state, progress = (state.progress + progress).takeLast(12))
+                    state.copy(
+                        engineState = progress.state,
+                        progress = (state.progress + progress).takeLast(12),
+                        activationMessage = progress.message.takeIf { progress.state == EngineState.ACTIVATING },
+                    )
                 }
             }
             when (val result = applyConfig(config, observer)) {

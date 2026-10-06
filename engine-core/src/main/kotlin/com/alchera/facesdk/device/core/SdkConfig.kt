@@ -25,10 +25,10 @@ data class SdkConfig(
 
     companion object {
         /**
-         * `assets/facesdk-model-manifest.properties`의 `manifest.id`와 반드시 같아야 한다.
-         * 값이 다르면 `ModelStore.prepare`가 `MODEL_NOT_FOUND`로 실패한다.
+         * 기기에 model을 설치하는 directory 이름. SDK·model·license 파일을 교체해도 바꾸지 않는다.
+         * 다시 복사할지는 `ModelStore`가 APK 설치 시각으로 정한다.
          */
-        const val DEFAULT_MODEL_SET_ID = "facesdk-1.17.7-full-20260811"
+        const val DEFAULT_MODEL_SET_ID = "facesdk"
 
         /**
          * 얼굴 검출(`DetectFaceInSingleImage`)은 확장이 아닌

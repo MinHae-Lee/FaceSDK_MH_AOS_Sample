@@ -1,5 +1,7 @@
 # FaceSDK는 JNI로 field/method를 이름으로 찾으므로 이름을 바꾸거나 지우면 안 된다.
 -keep class com.alcherainc.facesdk.** { *; }
+# COUNTER 활성화의 LicenseActivator(Activator.ReadCounterFile)도 JNI로 이름을 찾는다.
+-keep class com.alcherainc.license.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }

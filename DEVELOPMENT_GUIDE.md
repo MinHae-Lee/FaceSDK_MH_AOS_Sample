@@ -13,7 +13,7 @@ app/lib/                         FaceSDK JAR 및 ABI별 .so
 app/src/main/assets/bin/         model 및 license.cer
 ```
 
-두 경로는 Git에서 제외됩니다. SDK/model을 교체했다면 `app/src/main/assets/facesdk-model-manifest.properties`의 version, model ID, SHA-256을 함께 수정합니다.
+두 경로는 Git에서 제외됩니다. SDK/model/license는 파일만 교체하고 다시 빌드하면 됩니다. 코드에 파일 목록·hash·버전을 적는 곳이 없습니다(README "Model 설치").
 
 - clone한 뒤 한 번 `sh tools/git-hooks/install.sh`를 실행합니다. Git은 hook을 저장소에 담아 배포하지 못하므로 각자 설치해야 합니다.
 
@@ -120,8 +120,8 @@ UI에서 Initialize/Warm-up 버튼을 다시 노출하기보다는, 사용자가
 ### FaceSDK 또는 model 교체
 
 1. `app/lib`와 `assets/bin`을 새 package로 교체합니다.
-2. 두 ABI에서 필요한 `.so`가 모두 존재하는지 확인합니다.
-3. model manifest와 SHA-256을 갱신합니다. `assets/bin`의 **모든** 파일을 등재해야 합니다. 등재하지 않은 파일은 기기의 model directory로 복사되지 않고, 초기화는 통과한 뒤 추론에서만 `CanNotReadModel`로 드러납니다. `ModelManifestTest`가 이 누락을 검사합니다.
+2. `arm64-v8a`에 필요한 `.so` 4개가 모두 있는지 확인합니다(COUNTER 배포본은 ARM32 `.so`가 없음).
+3. `assets/bin`에 배포본의 **모든** 파일을 하위 폴더 없이 넣습니다. 빠진 model은 초기화는 통과한 뒤 추론에서만 `CanNotReadModel`로 드러납니다. `ModelAssetsTest`가 빈 폴더·하위 폴더·`license.cer`/`1` 누락을 검사합니다.
 4. clean install 후 최초 실행과 cache 재사용 실행을 각각 측정합니다.
 5. ARM32/ARM64에서 initialization, warm-up, detection 결과를 비교합니다.
 
